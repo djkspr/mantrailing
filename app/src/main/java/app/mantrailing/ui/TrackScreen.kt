@@ -1,15 +1,6 @@
 package app.mantrailing.ui
 
-import androidx.compose.material3.Switch
-import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.runtime.mutableIntStateOf
-import app.mantrailing.track.CORRIDOR_CHOICES
-import app.mantrailing.track.DEFAULT_CORRIDOR_METERS
-import app.mantrailing.track.CorridorStatus
-import app.mantrailing.recording.corridorText
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,9 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,9 +23,12 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -43,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,9 +53,6 @@ import androidx.compose.ui.unit.dp
 import app.mantrailing.TimeRange
 import app.mantrailing.UiState
 import app.mantrailing.demo.DemoSession
-import app.mantrailing.session.Dog
-import app.mantrailing.session.LAYING_CATEGORIES
-import app.mantrailing.session.LAYING_QUICK_NOTES
 import app.mantrailing.offline.AVERAGE_TILE_BYTES
 import app.mantrailing.offline.Area
 import app.mantrailing.offline.OFFLINE_MAX_TILES
@@ -67,18 +60,26 @@ import app.mantrailing.offline.OfflineDownload
 import app.mantrailing.offline.downloadArea
 import app.mantrailing.offline.estimateTiles
 import app.mantrailing.offline.formatBytes
-import app.mantrailing.session.locateNotes
-import app.mantrailing.session.SEARCH_CATEGORIES
-import app.mantrailing.update.UpdateState
+import app.mantrailing.recording.corridorText
+import app.mantrailing.session.Dog
+import app.mantrailing.session.LAYING_CATEGORIES
+import app.mantrailing.session.LAYING_QUICK_NOTES
 import app.mantrailing.session.LaidTrail
 import app.mantrailing.session.NoteCategory
 import app.mantrailing.session.NoteType
-import app.mantrailing.session.SearchNote
 import app.mantrailing.session.RecordingKind
+import app.mantrailing.session.SEARCH_CATEGORIES
+import app.mantrailing.session.SearchNote
 import app.mantrailing.session.TrackSource
+import app.mantrailing.session.locateNotes
+import app.mantrailing.session.trailCandidates
+import app.mantrailing.track.CORRIDOR_CHOICES
+import app.mantrailing.track.CorridorStatus
+import app.mantrailing.track.DEFAULT_CORRIDOR_METERS
 import app.mantrailing.track.TrackStats
 import app.mantrailing.track.TrailDeviation
 import app.mantrailing.track.pathLengthMeters
+import app.mantrailing.update.UpdateState
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
@@ -117,6 +118,8 @@ data class TrackActions(
     val onExportGpx: () -> Unit = {},
     /** Carnet d'entraînement de la recherche ou de la piste affichée. */
     val onOpenLog: () -> Unit = {},
+    /** Associer à la recherche affichée la piste du traceur (null : la retirer). */
+    val onLinkTrail: (String?) -> Unit = {},
     /** Choisir un fichier GPX à importer (Garmin, autre appareil ou appli). */
     val onImportGpx: () -> Unit = {},
     /** Écran d'aide (mode d'emploi). */
@@ -146,6 +149,7 @@ fun TrackScreen(
     // Zone affichée par la carte, et zone proposée au téléchargement (confirmation).
     var visibleArea by remember { mutableStateOf<Area?>(null) }
     var askDownload by remember { mutableStateOf<Area?>(null) }
+    var linkTrail by remember { mutableStateOf(false) }
     var showPeriod by rememberSaveable { mutableStateOf(false) }
     var showAllNotes by rememberSaveable { mutableStateOf(false) }
     var showNotesList by rememberSaveable { mutableStateOf(false) }
@@ -252,7 +256,12 @@ fun TrackScreen(
                         state.openedSession.weather?.let { append("\nMétéo au départ : ${it.summary}") }
                         state.openedSession.trailWeather?.let { append("\nPendant la pose : ${it.summary}") }
                         state.openedSession.log?.summary?.takeIf { it.isNotEmpty() }?.let { append("\nCarnet : $it") }
+                        // Piste posée sur un autre téléphone, arrivée après le départ du chien : à associer.
+                        if (state.openedSession.trailId == null && trailCandidates(state.openedSession, state.trails).isNotEmpty()) {
+                            append("\nUne piste posée avant cette recherche est disponible : « Piste » pour l'associer.")
+                        }
                     },
+                    "Piste" to { linkTrail = true },
                     "Carnet" to actions.onOpenLog,
                     "Fermer" to actions.onCloseSession,
                     export = { ExportMenu(state.exporting, actions) },
@@ -329,6 +338,15 @@ fun TrackScreen(
     if (askOutcome) {
         OutcomeDialog(onFinish = { askOutcome = false; actions.onStopRecording(it) }, onDismiss = { askOutcome = false })
     }
+    if (linkTrail && state.openedSession != null) {
+        TrailLinkDialog(
+            session = state.openedSession,
+            candidates = trailCandidates(state.openedSession, state.trails),
+            teamName = state.openedSession.spaceId?.let(state.cloud::spaceName),
+            onLink = { linkTrail = false; actions.onLinkTrail(it) },
+            onDismiss = { linkTrail = false },
+        )
+    }
     askDownload?.let { area ->
         OfflineDownloadDialog(area, onConfirm = { askDownload = null; actions.onDownloadArea(it) }, onDismiss = { askDownload = null })
     }
@@ -379,6 +397,13 @@ private fun ExportMenu(exporting: Boolean, actions: TrackActions) {
     }
 }
 
+/** Avant le premier point retenu : le GPS se cale, on attend avant de partir (sinon le départ serait décalé). */
+fun gpsWaitingText(accuracyMeters: Double?, laying: Boolean): String {
+    val who = if (laying) "Restez au départ" else "Attendez avant de lancer le chien"
+    return if (accuracyMeters == null) "En attente du GPS du téléphone… $who."
+    else "GPS en cours de réglage (précision %.0f m) : %s.".format(Locale.FRENCH, accuracyMeters, who.replaceFirstChar { it.lowercase() })
+}
+
 @Composable
 private fun InfoBar(text: String, vararg actions: Pair<String, () -> Unit>, export: (@Composable () -> Unit)? = null) {
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
@@ -413,7 +438,7 @@ private fun RecordingBanner(state: UiState, onStop: () -> Unit) {
             recording.spaceId?.let { Text("Pour l'équipe « ${state.cloud.spaceName(it)} »", style = MaterialTheme.typography.bodySmall) }
             Text(
                 when {
-                    laying && state.recordingPoints == 0 -> "En attente du GPS du téléphone…"
+                    recording.source == TrackSource.PHONE && state.recordingPoints == 0 -> gpsWaitingText(state.gpsAccuracy, laying)
                     laying -> "Parcours du traceur au GPS du téléphone · ${state.recordingPoints} positions"
                     recording.source == TrackSource.PHONE -> "GPS du téléphone · ${state.recordingPoints} positions"
                     recording.source == TrackSource.WEENECT -> "Collier Weenect (super live) · trace récupérée à l'arrivée"

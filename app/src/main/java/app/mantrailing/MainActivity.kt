@@ -1,6 +1,8 @@
 package app.mantrailing
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -29,36 +31,40 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.mantrailing.recording.PhoneRecordingService
+import app.mantrailing.session.SCENT_ARTICLE_SUGGESTIONS
 import app.mantrailing.session.StartDecision
 import app.mantrailing.session.TrackSource
 import app.mantrailing.session.availableTrails
 import app.mantrailing.session.decideSource
-import app.mantrailing.ui.TrailChoiceDialog
-import java.time.Instant
-import androidx.lifecycle.lifecycleScope
-import app.mantrailing.ui.UpdateActions
-import app.mantrailing.update.AppUpdates
-import app.mantrailing.update.UpdateState
-import com.google.android.play.core.appupdate.AppUpdateManagerFactory
-import kotlinx.coroutines.launch
+import app.mantrailing.session.logSuggestions
+import app.mantrailing.sync.TeamNotifier
 import app.mantrailing.ui.CloudActions
-import app.mantrailing.ui.SpaceChoiceDialog
+import app.mantrailing.ui.GpxImportDialog
+import app.mantrailing.ui.HelpScreen
+import app.mantrailing.ui.ProgressScreen
 import app.mantrailing.ui.SessionsActions
 import app.mantrailing.ui.SessionsScreen
 import app.mantrailing.ui.SettingsActions
 import app.mantrailing.ui.SettingsScreen
 import app.mantrailing.ui.SourceChoiceDialog
-import app.mantrailing.ui.ProgressScreen
-import app.mantrailing.ui.GpxImportDialog
-import app.mantrailing.ui.TrainingLogDialog
-import app.mantrailing.session.SCENT_ARTICLE_SUGGESTIONS
-import app.mantrailing.session.logSuggestions
-import app.mantrailing.ui.HelpScreen
+import app.mantrailing.ui.SpaceChoiceDialog
 import app.mantrailing.ui.TrackActions
 import app.mantrailing.ui.TrackScreen
+import app.mantrailing.ui.TrailChoiceDialog
+import app.mantrailing.ui.TrainingLogDialog
+import app.mantrailing.ui.UpdateActions
+import app.mantrailing.update.AppUpdates
+import app.mantrailing.update.UpdateState
+import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import java.time.Instant
 
 class MainActivity : ComponentActivity() {
     // Mises à jour proposées par Google Play (version installée depuis le Play Store).
@@ -67,15 +73,31 @@ class MainActivity : ComponentActivity() {
         // Refus ou abandon dans la fenêtre de Google Play : la mise à jour reste proposée à la prochaine vérification.
     }
 
+    /** Fichier GPX ouvert ou partagé avec l'appli, en attente d'import. */
+    private val openedFile = MutableStateFlow<Uri?>(null)
+    /** Piste annoncée par une notification d'équipe, à afficher. */
+    private val trailToOpen = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Pas après une rotation : le fichier a déjà été lu.
+        if (savedInstanceState == null) {
+            openedFile.value = gpxUriOf(intent)
+            trailToOpen.value = intent?.getStringExtra(TeamNotifier.EXTRA_OPEN_TRAIL)
+        }
         updates = AppUpdates(AppUpdateManagerFactory.create(this))
         setContent {
             MantrailingTheme {
                 Surface(Modifier.fillMaxSize()) {
                     val update by updates.state.collectAsStateWithLifecycle()
+                    val file by openedFile.collectAsStateWithLifecycle()
+                    val trailId by trailToOpen.collectAsStateWithLifecycle()
                     App(
+                        openedFile = file,
+                        onFileHandled = { openedFile.value = null },
+                        trailToOpen = trailId,
+                        onTrailOpened = { trailToOpen.value = null },
                         update = update,
                         updateActions = UpdateActions(
                             onUpdate = { updates.start(updateLauncher) },
@@ -85,6 +107,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        gpxUriOf(intent)?.let { openedFile.value = it }
+        intent.getStringExtra(TeamNotifier.EXTRA_OPEN_TRAIL)?.let { trailToOpen.value = it }
     }
 
     // À l'ouverture et à chaque retour dans l'appli : une version plus récente ? un téléchargement terminé entre-temps ?
@@ -101,9 +129,20 @@ class MainActivity : ComponentActivity() {
 
 private enum class Screen { HOME, SETTINGS, SESSIONS, HELP, PROGRESS }
 
+/** Fichier reçu par « Ouvrir avec » ou « Partager ». */
+internal fun gpxUriOf(intent: Intent?): Uri? = when (intent?.action) {
+    Intent.ACTION_VIEW -> intent.data
+    Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+    else -> null
+}
+
 @Composable
 private fun App(
     vm: MainViewModel = viewModel(),
+    openedFile: Uri? = null,
+    onFileHandled: () -> Unit = {},
+    trailToOpen: String? = null,
+    onTrailOpened: () -> Unit = {},
     update: UpdateState = UpdateState.None,
     updateActions: UpdateActions = UpdateActions(),
 ) {
@@ -126,6 +165,25 @@ private fun App(
     fun openHelp(from: Screen) {
         helpFrom = from
         screen = Screen.HELP
+    }
+    // Fichier GPX ouvert avec l'appli : même import que depuis le menu, sur l'écran d'accueil.
+    LaunchedEffect(openedFile) {
+        val uri = openedFile ?: return@LaunchedEffect
+        screen = Screen.HOME
+        vm.importGpx(uri)
+        onFileHandled()
+    }
+    // Piste annoncée par une notification d'équipe : affichée dès qu'elle est sur le téléphone.
+    LaunchedEffect(trailToOpen, state.trails) {
+        val trail = trailToOpen?.let { id -> state.trails.find { it.id == id } } ?: return@LaunchedEffect
+        screen = Screen.HOME
+        if (state.recording == null) vm.openTrail(trail)
+        onTrailOpened()
+    }
+    // À l'écran : coup d'œil régulier aux équipes (nouvelle piste posée par un autre membre).
+    LifecycleStartEffect(vm) {
+        vm.setForeground(true)
+        onStopOrDispose { vm.setForeground(false) }
     }
     var askSource by remember { mutableStateOf(false) }
     var askTrail by remember { mutableStateOf(false) }
@@ -322,6 +380,7 @@ private fun App(
                 onExportPdf = vm::exportPdf,
                 onExportGpx = vm::exportGpx,
                 onOpenLog = vm::openLogEditor,
+                onLinkTrail = vm::linkTrail,
                 onDownloadArea = vm::downloadOfflineArea,
                 onCancelDownload = vm::cancelOfflineDownload,
                 onFinishTour = vm::finishTour,

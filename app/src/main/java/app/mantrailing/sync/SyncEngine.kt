@@ -58,6 +58,8 @@ data class SyncState(
     val lastSyncAt: Long? = null,
     /** Échec de la dernière tentative (effacé à la réussite suivante). */
     val lastError: String? = null,
+    /** Au moins une réception déjà faite : ce qui arrive ensuite est une nouveauté (pas le premier téléchargement). */
+    val pulledOnce: Boolean = false,
 )
 
 private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -95,7 +97,17 @@ class SyncJournal(private val file: File) {
     }
 }
 
-data class SyncReport(val sent: Int, val received: Int)
+/**
+ * [newItems] : éléments arrivés d'ailleurs qui n'étaient pas encore sur le téléphone ; [firstSent] : éléments d'ici
+ * envoyés pour la première fois ; [initial] : premier téléchargement de l'espace (tout y est nouveau).
+ */
+data class SyncReport(
+    val sent: Int,
+    val received: Int,
+    val newItems: List<SyncItem> = emptyList(),
+    val firstSent: List<SyncItem> = emptyList(),
+    val initial: Boolean = false,
+)
 
 /**
  * Synchronisation dans les deux sens, la version la plus récente de chaque élément l'emporte.
@@ -107,8 +119,10 @@ class SyncEngine(
     private val journal: SyncJournal,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    suspend fun sync(): SyncReport = RUN.withLock {
+    /** [receiveOnly] : réception seule (vérifier ce que l'équipe a envoyé sans rien envoyer d'ici). */
+    suspend fun sync(receiveOnly: Boolean = false): SyncReport = RUN.withLock {
         val state = journal.read()
+        val newItems = mutableListOf<SyncItem>()
 
         // 1. Réception.
         var received = 0
@@ -129,6 +143,7 @@ class SyncEngine(
                     if (!(remote.deleted && mine == null)) {
                         local.apply(remote)
                         received++
+                        if (mine == null && !remote.deleted && deletedAt == null) newItems += remote
                     }
                     if (remote.deleted) localItems.remove(key) else localItems[key] = remote
                     // Notre suppression est plus ancienne que cette version : la version du serveur l'emporte.
@@ -138,8 +153,13 @@ class SyncEngine(
             knownRemote[key] = remote.updatedAt
         }
         journal.update {
-            it.copy(cursor = pulled.cursor ?: it.cursor, pushed = it.pushed + knownRemote, tombstones = it.tombstones - obsoleteDeletions)
+            it.copy(
+                cursor = pulled.cursor ?: it.cursor, pushed = it.pushed + knownRemote, tombstones = it.tombstones - obsoleteDeletions,
+                pulledOnce = true,
+            )
         }
+
+        if (receiveOnly) return@withLock SyncReport(0, received, newItems, initial = state.initial)
 
         // 2. Envoi de ce qui a changé ici.
         val current = journal.read()
@@ -156,8 +176,15 @@ class SyncEngine(
                 lastError = null,
             )
         }
-        SyncReport(sent = outgoing.size, received = received)
+        SyncReport(
+            sent = outgoing.size, received = received, newItems = newItems,
+            firstSent = changed.filter { it.key !in current.pushed && !it.deleted },
+            initial = state.initial,
+        )
     }
+
+    /** Premier téléchargement de l'espace (les anciennes versions n'avaient pas [SyncState.pulledOnce], mais un curseur). */
+    private val SyncState.initial: Boolean get() = !pulledOnce && cursor == null
 
     private fun deletionOf(key: String, at: Long): SyncItem? {
         val kind = SyncKind.entries.find { key.startsWith(it.name + "_") } ?: return null

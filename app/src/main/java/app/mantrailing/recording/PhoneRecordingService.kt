@@ -30,7 +30,8 @@ import app.mantrailing.session.RecordingBuffer
 import app.mantrailing.track.Corridor
 import app.mantrailing.track.CorridorEvent
 import app.mantrailing.track.CorridorStatus
-import app.mantrailing.session.acceptPhoneFix
+import app.mantrailing.track.GpsDecision
+import app.mantrailing.track.GpsFilter
 import app.mantrailing.track.PHONE_GPS_SENSOR
 import app.mantrailing.tractive.Position
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +51,7 @@ class PhoneRecordingService : Service(), LocationListener {
     private var corridor: Corridor? = null
     private var laying = false
     private var lastReminderAt = 0L
+    private lateinit var filter: GpsFilter
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -57,6 +59,8 @@ class PhoneRecordingService : Service(), LocationListener {
         super.onCreate()
         buffer = bufferOf(this)
         _track.value = buffer.read()
+        filter = GpsFilter(_track.value)
+        _accuracy.value = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -81,11 +85,24 @@ class PhoneRecordingService : Service(), LocationListener {
     }
 
     override fun onLocationChanged(location: Location) {
-        if (!acceptPhoneFix(if (location.hasAccuracy()) location.accuracy else null)) return
-        val position = location.toPosition()
-        buffer.append(position)
-        _track.value = _track.value + position
-        corridor?.let { onCorridor(it.update(position)) }
+        val decision = filter.offer(location.toPosition())
+        _accuracy.value = filter.lastAccuracyMeters
+        val added = when (decision) {
+            GpsDecision.Rejected -> return
+            is GpsDecision.Accepted -> {
+                decision.points.forEach(buffer::append)
+                _track.value = _track.value + decision.points
+                decision.points
+            }
+            // Faux départ du GPS : les premières positions, décalées, sont effacées.
+            is GpsDecision.Restarted -> {
+                buffer.clear()
+                decision.points.forEach(buffer::append)
+                _track.value = decision.points
+                decision.points
+            }
+        }
+        corridor?.let { c -> added.forEach { onCorridor(c.update(it)) } }
     }
 
     /** Piste suivie relue sur le téléphone ; les positions déjà enregistrées (appli relancée) rejouées sans alerte. */
@@ -184,6 +201,10 @@ class PhoneRecordingService : Service(), LocationListener {
         /** Mode formateur : position de l'équipe par rapport au couloir (null hors mode formateur). */
         val corridorStatus: StateFlow<CorridorStatus?> = _corridor.asStateFlow()
 
+        private val _accuracy = MutableStateFlow<Double?>(null)
+        /** Précision (m) de la dernière position du GPS, retenue ou non : le traceur attend qu'elle soit bonne pour partir. */
+        val accuracy: StateFlow<Double?> = _accuracy.asStateFlow()
+
         private val _track = MutableStateFlow<List<Position>>(emptyList())
         /** Positions retenues depuis le début de l'enregistrement en cours, pour l'afficher au fur et à mesure. */
         val track: StateFlow<List<Position>> = _track.asStateFlow()
@@ -216,6 +237,7 @@ class PhoneRecordingService : Service(), LocationListener {
             return buffer.read().also {
                 buffer.clear()
                 _track.value = emptyList()
+                _accuracy.value = null
                 _corridor.value = null
             }
         }

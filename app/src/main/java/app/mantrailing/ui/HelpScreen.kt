@@ -46,9 +46,11 @@ val HELP_SECTIONS = listOf(
         "lay", "Poser une piste",
         listOf(
             "« Poser une piste » enregistre le parcours du traceur avec le GPS du téléphone, même écran éteint ; une notification reste affichée pendant l'enregistrement.",
+            "Au départ, restez sur place tant que l'écran indique « GPS en cours de réglage » : le GPS qui démarre donne d'abord des positions décalées, qui sont écartées. La piste commence au premier point précis.",
             "La piste se dessine sur la carte au fil des pas, avec la distance parcourue. La carte suit le traceur ; si vous la déplacez, « Me localiser » reprend le suivi.",
             "En chemin, signalez ce que le maître-chien doit savoir : Danger, Point d'attention, Traversée de route, Changement de surface, Arrêt du traceur. Un danger ou un point d'attention peut être précisé d'un mot (« chien au portail »).",
             "« Terminer la pose » garde la piste : laissez-la vieillir avant de lancer la recherche.",
+            "Piste posée pour une équipe : elle est envoyée aux autres membres, qui sont prévenus par une notification qu'elle est prête à être travaillée. Si la synchronisation attend le Wi-Fi, une notification propose de l'envoyer tout de suite dès qu'un réseau est là.",
         ),
     ),
     HelpSection(
@@ -118,6 +120,7 @@ val HELP_SECTIONS = listOf(
         "gpx", "Importer un fichier GPX",
         listOf(
             "Avec un GPS Garmin (Alpha…) ou une autre appli : exportez la trace en fichier GPX depuis l'appareil ou Garmin Explore, puis menu ⋮ › Importer un fichier GPX.",
+            "Un fichier GPX reçu (e-mail, messagerie, gestionnaire de fichiers) s'ouvre aussi directement : touchez-le et choisissez Mantrailing, ou « Partager » › Mantrailing.",
             "Choisissez ce que c'est : la trace d'un chien, rattachée si besoin à une piste posée dans les 48 h avant son départ, ou une piste posée.",
             "Un fichier sans heures (itinéraire dessiné sur une carte) est daté du moment de l'import.",
         ),
@@ -144,6 +147,8 @@ val HELP_SECTIONS = listOf(
             "Seules les séances récentes restent en entier sur le téléphone (7, 30 ou 90 jours, ou tout) ; les autres sont téléchargées à l'ouverture.",
             "Créez des équipes (famille, club…) et invitez leurs membres avec un code. Au départ, choisissez pour qui la piste ou la recherche est enregistrée : une équipe ne voit que ce qui a été fait en son nom, jamais votre espace perso.",
             "Une recherche perso peut être partagée après coup depuis « Mes pistes ».",
+            "Traceur et maître-chien sur deux téléphones : le traceur pose la piste pour l'équipe, les autres membres sont prévenus quand elle arrive (l'appli regarde chaque minute quand elle est ouverte, sinon tous les quarts d'heure environ). Elle se choisit alors au départ de la recherche.",
+            "Recherche lancée avant l'arrivée de la piste ? Ouvrez la recherche, puis « Piste » : les pistes de la même équipe posées avant le départ du chien sont proposées, et la comparaison se fait dès qu'elle est associée.",
         ),
     ),
     HelpSection(

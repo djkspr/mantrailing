@@ -114,14 +114,6 @@ class TrailSessionTest {
     }
 
     @Test
-    fun `positions du téléphone trop imprécises écartées`() {
-        assertTrue(acceptPhoneFix(4f))
-        assertTrue(acceptPhoneFix(MAX_PHONE_ACCURACY_M))
-        assertFalse(acceptPhoneFix(45f))
-        assertFalse(acceptPhoneFix(null))
-    }
-
-    @Test
     fun `le GPS du téléphone compte comme du GPS dans le bilan`() {
         assertEquals(1.0, TrackStats.of(session("a", 0).segments).gpsShare, 0.0)
     }

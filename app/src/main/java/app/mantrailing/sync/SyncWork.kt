@@ -120,12 +120,16 @@ object SyncEvents {
 
     fun started() = _status.update { it.copy(runningCount = it.runningCount + 1) }
     fun finished() = _status.update { it.copy(runningCount = (it.runningCount - 1).coerceAtLeast(0), completed = it.completed + 1) }
+
+    /** Données reçues hors d'une synchronisation complète (coup d'œil aux équipes) : l'écran les relit. */
+    fun received() = _status.update { it.copy(completed = it.completed + 1) }
 }
 
 /** Une synchronisation complète : équipes à jour, puis chaque espace (perso et équipes), puis place libérée. */
 object CloudSync {
-    suspend fun run(context: Context) {
-        val api = CloudConfig.api(context) ?: return
+    /** Synchronisation complète ; les nouveautés des équipes sont annoncées. */
+    suspend fun run(context: Context): List<SpaceReport> {
+        val api = CloudConfig.api(context) ?: return emptyList()
         val store = SessionStore(context)
 
         // Équipes : nouvelles (rejointes ailleurs avec le même compte), et celles quittées ou dont on a été retiré.
@@ -135,12 +139,33 @@ object CloudSync {
         store.saveCloudTeams(teams)
 
         val keepDays = store.keepOnPhoneDays.first()
+        val reports = mutableListOf<SpaceReport>()
         for (spaceId in listOf<String?>(null) + teams.map { it.id }) {
             val local = AppSyncStore(context, spaceId)
             val journal = AppStorage.syncJournal(context, spaceId)
-            SyncEngine(local, api.backend(spaceId), journal).sync()
+            reports += SpaceReport(spaceId, SyncEngine(local, api.backend(spaceId), journal).sync())
             if (keepDays != null) local.archiveOld(journal.read(), keepDays)
         }
+        TeamNotifier.publish(context, reports)
+        return reports
+    }
+
+    /**
+     * Réception seule, pour les équipes : ce que les autres membres ont envoyé arrive et est annoncé,
+     * sans rien envoyer d'ici (la synchronisation complète peut attendre le Wi-Fi).
+     */
+    suspend fun checkTeams(context: Context): List<SpaceReport> {
+        val api = CloudConfig.api(context) ?: return emptyList()
+        val teams = SessionStore(context).cloudTeams.first()
+        if (teams.isEmpty()) return emptyList()
+        val reports = teams.map { team ->
+            val engine = SyncEngine(AppSyncStore(context, team.id), api.backend(team.id), AppStorage.syncJournal(context, team.id))
+            SpaceReport(team.id, engine.sync(receiveOnly = true))
+        }
+        // L'écran ne relit les données que si quelque chose est arrivé (vérification chaque minute, appli ouverte).
+        if (reports.any { it.report.received > 0 }) SyncEvents.received()
+        TeamNotifier.publish(context, reports)
+        return reports
     }
 }
 
@@ -189,6 +214,7 @@ object SyncScheduler {
             .setConstraints(constraints(wifiOnly))
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, periodic)
+        TeamCheckWorker.enable(context)
         syncSoon(context, wifiOnly)
     }
 
@@ -216,5 +242,6 @@ object SyncScheduler {
             cancelUniqueWork(SOON)
             cancelUniqueWork(NOW)
         }
+        TeamCheckWorker.disable(context)
     }
 }

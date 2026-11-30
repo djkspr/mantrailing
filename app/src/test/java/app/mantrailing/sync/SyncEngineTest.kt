@@ -50,7 +50,7 @@ private class Phone(dir: java.io.File, private val backend: FakeBackend) : Local
         journal.recordDeletion(kind, id, at)
     }
 
-    suspend fun sync() = engine.sync()
+    suspend fun sync(receiveOnly: Boolean = false) = engine.sync(receiveOnly)
     fun content(id: String) = data[keyOf(SyncKind.SESSION, id)]?.json
 }
 
@@ -67,9 +67,9 @@ class SyncEngineTest {
         a.put("s1", 100)
         a.put("d1", 100, kind = SyncKind.DOG)
 
-        assertEquals(SyncReport(sent = 2, received = 0), a.sync())
+        assertEquals(2 to 0, a.sync().let { it.sent to it.received })
         assertEquals(setOf("SESSION_s1", "DOG_d1"), server.docs.keys)
-        assertEquals(SyncReport(sent = 0, received = 0), a.sync())
+        assertEquals(0 to 0, a.sync().let { it.sent to it.received })
     }
 
     @Test
@@ -79,7 +79,7 @@ class SyncEngineTest {
         a.put("s1", 100)
         a.sync()
 
-        assertEquals(SyncReport(sent = 0, received = 1), b.sync())
+        assertEquals(0 to 1, b.sync().let { it.sent to it.received })
         assertEquals("v100", b.content("s1"))
         // Ce qu'il vient de recevoir n'est pas renvoyé.
         assertEquals(0, b.sync().sent)
@@ -206,7 +206,7 @@ class SyncEngineTest {
         a.sync()
 
         val neuf = phone()
-        assertEquals(SyncReport(sent = 0, received = 1), neuf.sync())
+        assertEquals(0 to 1, neuf.sync().let { it.sent to it.received })
         assertEquals(setOf("SESSION_s1"), neuf.data.keys)
     }
 
@@ -234,5 +234,47 @@ class SyncEngineTest {
         // Un élément seul plus gros que la limite part quand même, dans son propre lot.
         val huge = listOf(SyncItem(SyncKind.SESSION, "h", 1, json = "x".repeat(5_000_000)))
         assertEquals(listOf(1), ApiBackend.chunked(huge).map { it.size })
+    }
+
+    @Test
+    fun `nouveautes - recu d'ailleurs, envoye pour la premiere fois`() = runTest {
+        val backend = FakeBackend()
+        val traceur = Phone(tmp.newFolder(), backend)
+        val chercheur = Phone(tmp.newFolder(), backend)
+        chercheur.sync()
+
+        traceur.put("p1", 10, kind = SyncKind.TRAIL)
+        val sent = traceur.sync()
+        assertEquals(listOf("TRAIL_p1"), sent.firstSent.map { it.key })
+        assertTrue(sent.initial)
+
+        val received = chercheur.sync()
+        assertEquals(listOf("TRAIL_p1"), received.newItems.map { it.key })
+        assertEquals(false, received.initial)
+
+        // Modifiée ensuite : ni nouvelle chez l'un, ni « première fois » chez l'autre.
+        traceur.put("p1", 20, kind = SyncKind.TRAIL)
+        assertTrue(traceur.sync().firstSent.isEmpty())
+        val again = chercheur.sync()
+        assertEquals(1, again.received)
+        assertTrue(again.newItems.isEmpty())
+    }
+
+    @Test
+    fun `reception seule - rien n'est envoye, l'envoi suivant se fait normalement`() = runTest {
+        val backend = FakeBackend()
+        val traceur = Phone(tmp.newFolder(), backend)
+        val chercheur = Phone(tmp.newFolder(), backend)
+        traceur.put("p1", 10, kind = SyncKind.TRAIL)
+        traceur.sync()
+        chercheur.put("s1", 15)
+
+        val check = chercheur.sync(receiveOnly = true)
+        assertEquals(listOf("TRAIL_p1"), check.newItems.map { it.key })
+        assertEquals(0, check.sent)
+        assertNull(backend.docs["SESSION_s1"])
+
+        assertEquals(listOf("SESSION_s1"), chercheur.sync().firstSent.map { it.key })
+        assertTrue(backend.docs.containsKey("SESSION_s1"))
     }
 }

@@ -77,8 +77,8 @@ fun GpxImportDialog(
                     modifier = Modifier.testTag("gpx-summary"),
                 )
                 Column(Modifier.selectableGroup()) {
-                    Choice("Trace d'un chien", "Recherche faite avec un autre GPS (Garmin…)", !asTrail, "gpx-as-search") { asTrail = false }
-                    Choice("Piste posée", "Parcours du traceur, que le chien suivra", asTrail, "gpx-as-trail") { asTrail = true }
+                    RadioChoice("Trace d'un chien", "Recherche faite avec un autre GPS (Garmin…)", !asTrail, "gpx-as-search") { asTrail = false }
+                    RadioChoice("Piste posée", "Parcours du traceur, que le chien suivra", asTrail, "gpx-as-trail") { asTrail = true }
                 }
                 if (!asTrail) {
                     if (dogs.isNotEmpty()) {
@@ -89,9 +89,9 @@ fun GpxImportDialog(
                     }
                     Text("Piste suivie", style = MaterialTheme.typography.labelLarge)
                     Column(Modifier.selectableGroup()) {
-                        Choice("Sans piste", null, trailId == null, "gpx-no-trail") { trailId = null }
+                        RadioChoice("Sans piste", null, trailId == null, "gpx-no-trail") { trailId = null }
                         candidates.forEach { trail ->
-                            Choice(
+                            RadioChoice(
                                 "Posée ${formatSessionDate(trail.startedAt)}", formatDistance(trailLength(trail)),
                                 trailId == trail.id, "gpx-trail-${trail.id}",
                             ) { trailId = trail.id }
@@ -108,7 +108,7 @@ fun GpxImportDialog(
 }
 
 @Composable
-private fun Choice(label: String, detail: String?, selected: Boolean, tag: String, onClick: () -> Unit) {
+internal fun RadioChoice(label: String, detail: String?, selected: Boolean, tag: String, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton, onClick = onClick).padding(vertical = 2.dp).testTag(tag),
         verticalAlignment = Alignment.CenterVertically,

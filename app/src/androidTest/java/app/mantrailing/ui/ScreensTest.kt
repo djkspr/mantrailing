@@ -146,8 +146,12 @@ class ScreensTest {
         val recording = ActiveRecording("t1", "Rex", TrackSource.PHONE, Instant.now().epochSecond - 300, RecordingKind.TRAIL)
         val waiting = mutableStateOf(UiState(ready = true, recording = recording))
         rule.setContent { MaterialTheme { TrackScreen(waiting.value, TrackActions()) } }
-        rule.onNodeWithText("En attente du GPS du téléphone…").assertIsDisplayed()
+        rule.onNodeWithText("En attente du GPS du téléphone… Restez au départ.").assertIsDisplayed()
         rule.onNodeWithText("Pose de la piste", substring = true).assertTextContains("0 m", substring = true)
+
+        // Le GPS se cale : le traceur voit la précision et attend avant de partir (sinon le départ est décalé).
+        waiting.value = waiting.value.copy(gpsAccuracy = 24.4)
+        rule.onNodeWithText("GPS en cours de réglage (précision 24 m) : restez au départ.").assertIsDisplayed()
 
         // 0,001° de latitude ≈ 111 m : 2 pas de 111 m, puis plus d'un kilomètre.
         val track = (0..2).map { Position(it * 60L, 48.0 + it * 0.001, 2.0) }

@@ -61,6 +61,8 @@ data class LaidTrail(
     val weather: Weather? = null,
     /** Carnet d'entraînement rempli par le traceur (traceur, lieu, terrain, objet odorant…). */
     val log: TrainingLog? = null,
+    /** Nom du compte de sauvegarde qui a posé la piste (annoncé à l'équipe ; null : sans compte, ou avant). */
+    val laidBy: String? = null,
 ) {
     /** Dangers et points d'attention à annoncer au maître-chien avant la recherche. */
     val warnings: List<SearchNote> get() = notes.filter { it.type.isWarning }
@@ -215,5 +217,3 @@ fun decideSource(preferred: TrackSource?, tractiveConnected: Boolean): StartDeci
 
 /** Positions GPS du téléphone trop imprécises pour suivre un chien : écartées. */
 const val MAX_PHONE_ACCURACY_M = 30f
-
-fun acceptPhoneFix(accuracyMeters: Float?): Boolean = accuracyMeters != null && accuracyMeters <= MAX_PHONE_ACCURACY_M

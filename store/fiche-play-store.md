@@ -24,7 +24,7 @@ La piste (bleu), la trace du chien (orange) et vos notes sur la carte, avec l'â
 LA TRACE DU CHIEN
 • Collier GPS Tractive (mode LIVE) ou Weenect (super live), activé automatiquement pendant la recherche
 • GPS du téléphone du maître-chien, une position par seconde
-• Fichier GPX d'un GPS Garmin (Alpha…) ou d'une autre application
+• Fichier GPX d'un GPS Garmin (Alpha…) ou d'une autre application, à ouvrir directement avec Mantrailing
 
 POUR PROGRESSER
 • Carnet d'entraînement : traceur, objet odorant, lieu, terrain, difficultés, récompense, note de l'équipe
@@ -39,7 +39,7 @@ SUR LE TERRAIN
 PARTAGER ET GARDER
 • Rapport PDF (carte, chiffres, météo, notes) et export GPX, à envoyer ou imprimer
 • Sauvegarde en ligne facultative, hébergée en France : rien n'est perdu en changeant de téléphone, et seules les séances récentes restent en entier sur le téléphone ; synchronisation possible en Wi-Fi seulement
-• Équipes (famille, club) : invitation par code ; une équipe ne voit que ce qui est fait en son nom, jamais le reste
+• Équipes (famille, club) : invitation par code ; la piste posée par le traceur arrive sur le téléphone du maître-chien, avec une notification ; une équipe ne voit que ce qui est fait en son nom, jamais le reste
 
 Aide intégrée, tour guidé au premier lancement et séance de démonstration pour découvrir l'application.
 

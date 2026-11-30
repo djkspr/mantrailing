@@ -1,13 +1,13 @@
 package app.mantrailing
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
+import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import app.mantrailing.data.SessionStore
-import android.content.Context
-import androidx.credentials.exceptions.GetCredentialCancellationException
 import app.mantrailing.data.AppStorage
+import app.mantrailing.data.SessionStore
 import app.mantrailing.demo.DemoSession
 import app.mantrailing.export.ReportMap
 import app.mantrailing.export.caption
@@ -17,37 +17,12 @@ import app.mantrailing.export.sessionReport
 import app.mantrailing.export.shareReport
 import app.mantrailing.export.trailReport
 import app.mantrailing.export.writeReportPdf
-import app.mantrailing.session.stampChangedDogs
-import app.mantrailing.sync.CloudAccount
-import app.mantrailing.sync.CloudConfig
-import app.mantrailing.sync.SyncEvents
-import app.mantrailing.sync.SyncKind
-import app.mantrailing.sync.SyncScheduler
-import app.mantrailing.weather.WeatherApi
-import app.mantrailing.sync.AppSyncStore
-import app.mantrailing.sync.SyncItem
-import app.mantrailing.session.DEFAULT_KEEP_ON_PHONE_DAYS
-import app.mantrailing.sync.Team
-import app.mantrailing.session.Dog
-import app.mantrailing.session.mergeTractivePets
-import app.mantrailing.tractive.Session
-import app.mantrailing.recording.PhoneRecordingService
-import app.mantrailing.session.ActiveRecording
-import app.mantrailing.session.LaidTrail
-import app.mantrailing.session.LaidTrailRepository
-import app.mantrailing.session.DEFAULT_QUICK_NOTES
-import app.mantrailing.session.NoteType
-import app.mantrailing.session.NotesBuffer
-import app.mantrailing.session.SearchNote
-import app.mantrailing.session.locateNotes
-import app.mantrailing.session.RecordingKind
-import app.mantrailing.session.SessionRepository
-import app.mantrailing.session.TrackSource
-import app.mantrailing.session.TrailSession
-import app.mantrailing.track.TrackStats
-import app.mantrailing.tractive.Position
-import app.mantrailing.tractive.TractiveApi
-import app.mantrailing.weenect.WeenectApi
+import app.mantrailing.gpx.Gpx
+import app.mantrailing.gpx.GpxException
+import app.mantrailing.gpx.GpxOutTrack
+import app.mantrailing.gpx.GpxTrack
+import app.mantrailing.gpx.GpxWaypoint
+import app.mantrailing.gpx.writeGpx
 import app.mantrailing.offline.Area
 import app.mantrailing.offline.OFFLINE_MAX_TILES
 import app.mantrailing.offline.OfflineDownload
@@ -55,26 +30,54 @@ import app.mantrailing.offline.OfflineMaps
 import app.mantrailing.offline.OfflineZone
 import app.mantrailing.offline.downloadArea
 import app.mantrailing.offline.estimateTiles
-import app.mantrailing.ui.formatSessionDate
-import app.mantrailing.weenect.WeenectAuthException
-import app.mantrailing.weenect.WeenectSession
-import app.mantrailing.gpx.Gpx
-import app.mantrailing.gpx.GpxException
-import app.mantrailing.gpx.GpxTrack
+import app.mantrailing.recording.PhoneRecordingService
+import app.mantrailing.session.ActiveRecording
+import app.mantrailing.session.DEFAULT_KEEP_ON_PHONE_DAYS
+import app.mantrailing.session.DEFAULT_QUICK_NOTES
+import app.mantrailing.session.Dog
+import app.mantrailing.session.LaidTrail
+import app.mantrailing.session.LaidTrailRepository
+import app.mantrailing.session.NoteType
+import app.mantrailing.session.NotesBuffer
+import app.mantrailing.session.RecordingKind
+import app.mantrailing.session.SearchNote
+import app.mantrailing.session.SessionRepository
+import app.mantrailing.session.TrackSource
+import app.mantrailing.session.TrailSession
+import app.mantrailing.session.TrainingLog
+import app.mantrailing.session.locateNotes
+import app.mantrailing.session.mergeTractivePets
+import app.mantrailing.session.mergeWeenectTrackers
+import app.mantrailing.session.stampChangedDogs
+import app.mantrailing.session.weenectIgnoreKey
+import app.mantrailing.session.withTrail
+import app.mantrailing.sync.AppSyncStore
+import app.mantrailing.sync.CloudAccount
+import app.mantrailing.sync.CloudConfig
+import app.mantrailing.sync.CloudSync
+import app.mantrailing.sync.SyncEvents
+import app.mantrailing.sync.SyncItem
+import app.mantrailing.sync.SyncKind
+import app.mantrailing.sync.SyncScheduler
+import app.mantrailing.sync.Team
+import app.mantrailing.sync.TrailShareReminderWorker
 import app.mantrailing.track.CorridorStatus
 import app.mantrailing.track.DEFAULT_CORRIDOR_METERS
-import app.mantrailing.gpx.GpxOutTrack
-import app.mantrailing.gpx.GpxWaypoint
-import app.mantrailing.gpx.writeGpx
-import app.mantrailing.ui.sourceLabel
-import app.mantrailing.session.mergeWeenectTrackers
-import app.mantrailing.session.TrainingLog
-import app.mantrailing.session.weenectIgnoreKey
+import app.mantrailing.track.TrackStats
+import app.mantrailing.tractive.Position
+import app.mantrailing.tractive.Session
+import app.mantrailing.tractive.TractiveApi
 import app.mantrailing.tractive.TractiveAuthException
+import app.mantrailing.ui.formatSessionDate
+import app.mantrailing.ui.sourceLabel
+import app.mantrailing.weather.WeatherApi
+import app.mantrailing.weenect.WeenectApi
+import app.mantrailing.weenect.WeenectAuthException
+import app.mantrailing.weenect.WeenectSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -148,6 +151,8 @@ data class UiState(
     val recording: ActiveRecording? = null,
     /** Positions du téléphone enregistrées pour la piste en cours. */
     val recordingPoints: Int = 0,
+    /** Précision (m) de la dernière position du GPS du téléphone pendant l'enregistrement. */
+    val gpsAccuracy: Double? = null,
     /** Ces positions, pour tracer la piste sur la carte pendant qu'on la pose. */
     val recordingTrack: List<Position> = emptyList(),
     /** Pistes enregistrées, la plus récente d'abord. */
@@ -296,6 +301,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             PhoneRecordingService.track.collect { track -> _state.update { it.copy(recordingPoints = track.size, recordingTrack = track) } }
+        }
+        viewModelScope.launch {
+            PhoneRecordingService.accuracy.collect { accuracy -> _state.update { it.copy(gpsAccuracy = accuracy) } }
         }
         viewModelScope.launch {
             PhoneRecordingService.corridorStatus.collect { status -> _state.update { it.copy(corridor = status) } }
@@ -923,20 +931,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Signalements du traceur, placés sur son parcours.
         val notes = locateNotes(withContext(Dispatchers.IO) { notesBuffer.read() }, points)
+        val laidBy = CloudAccount.current(getApplication())?.name
         val trail = LaidTrail(
             recording.id, recording.startedAt, endedAt, points, updatedAt = System.currentTimeMillis(), spaceId = recording.spaceId,
-            notes = notes,
+            notes = notes, laidBy = laidBy,
         )
         withContext(Dispatchers.IO) {
             trailRepository.save(trail)
             notesBuffer.clear()
         }
         syncChanges()
+        // Piste d'équipe : elle doit partir vite. Si la synchronisation attend le Wi-Fi, le traceur est prévenu dès qu'un réseau est là.
+        val cloud = _state.value.cloud
+        val forTeam = trail.spaceId != null && cloud.enabled
+        if (forTeam && cloud.wifiOnly) TrailShareReminderWorker.schedule(getApplication(), trail.id)
         _state.update {
             it.copy(
                 recording = null,
                 trails = listOf(trail) + it.trails.filter { old -> old.id != trail.id },
-                message = "Piste enregistrée. Laisse-la vieillir, puis lance la recherche.",
+                message = when {
+                    forTeam && cloud.wifiOnly -> "Piste enregistrée. Synchronisation en Wi-Fi seulement : envoie-la à l'équipe depuis la notification."
+                    forTeam -> "Piste enregistrée, envoyée à l'équipe dès que le réseau le permet."
+                    else -> "Piste enregistrée. Laisse-la vieillir, puis lance la recherche."
+                },
             )
         }
         showTrail(trail)
@@ -1084,6 +1101,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             stats = TrackStats.of(session.segments), trailLine = session.trail, notes = session.notes, trailNotes = session.trailNotes,
             loadedOnce = true,
         )
+    }
+
+    /**
+     * Associe la piste du traceur à la recherche affichée (posée sur un autre téléphone de l'équipe, arrivée après
+     * le départ du chien), ou la change ; [trailId] null : la recherche n'a plus de piste.
+     */
+    fun linkTrail(trailId: String?) = run {
+        val session = _state.value.openedSession ?: return@run
+        val trail = trailId?.let { id ->
+            val known = _state.value.trails.find { it.id == id } ?: withContext(Dispatchers.IO) { trailRepository.load(id) }
+            fullTrail(known ?: error("Piste introuvable."))
+        }
+        val updated = session.withTrail(trail)
+        withContext(Dispatchers.IO) { repository.save(updated) }
+        syncChanges()
+        _state.update {
+            it.copy(
+                sessions = it.sessions.map { old -> if (old.id == updated.id) updated else old },
+                message = if (trail == null) "La recherche n'a plus de piste associée." else "Piste du traceur associée : la comparaison est faite.",
+            )
+        }
+        showSession(updated)
+    }
+
+    /** Appli à l'écran : coup d'œil aux équipes chaque minute, pour voir arriver une piste posée par un autre membre. */
+    private var teamWatch: Job? = null
+
+    fun setForeground(foreground: Boolean) {
+        teamWatch?.cancel()
+        teamWatch = null
+        if (!foreground) return
+        teamWatch = viewModelScope.launch {
+            while (true) {
+                val cloud = _state.value.cloud
+                if (cloud.enabled && cloud.teams.isNotEmpty()) {
+                    runCatching { withContext(Dispatchers.IO) { CloudSync.checkTeams(getApplication()) } }
+                }
+                delay(TEAM_WATCH_MS)
+            }
+        }
     }
 
     fun openTrail(trail: LaidTrail) = run {
@@ -1446,6 +1503,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun showMessage(message: String) = _state.update { it.copy(message = message) }
 
     /** Lance une action réseau : indicateur d'attente, message d'erreur, déconnexion si le jeton est refusé. */
+    private companion object {
+        const val TEAM_WATCH_MS = 60_000L
+    }
+
     private fun run(block: suspend () -> Unit) {
         viewModelScope.launch {
             _state.update { it.copy(busy = true, message = null) }
