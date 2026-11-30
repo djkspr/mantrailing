@@ -203,6 +203,8 @@ class ScreensTest {
         assertEquals("au carrefour", updated.single().comment)
 
         rule.onNodeWithTag("notes-button").performClick()
+        // La liste se rouvre après la fermeture de la fenêtre précédente : on attend qu'elle soit là.
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Biche croisée").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Biche croisée").performClick()
         rule.onNodeWithText("Supprimer la note").performClick()
         rule.onNodeWithText("Supprimer définitivement").performClick()
