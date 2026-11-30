@@ -41,8 +41,8 @@ class ArchiveTest {
         assertEquals(s.notes, a.notes)
         assertEquals(s.version, a.version)
         assertEquals(3, a.summary!!.pointCount)
-        assertEquals(222.0, a.summary!!.distanceMeters, 2.0)
-        assertTrue(a.summary!!.reachedEnd!!)
+        assertEquals(222.0, a.summary.distanceMeters, 2.0)
+        assertTrue(a.summary.reachedEnd!!)
         // Déjà archivée : pas une seconde fois.
         assertTrue(sessionsToArchive(listOf(a), { a.version }, now, 30).isEmpty())
     }

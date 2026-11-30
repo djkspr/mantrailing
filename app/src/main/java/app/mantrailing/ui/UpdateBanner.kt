@@ -24,6 +24,8 @@ data class UpdateActions(
     val onInstall: () -> Unit = {},
     /** Ne plus proposer avant la prochaine ouverture de l'appli. */
     val onLater: () -> Unit = {},
+    /** Vérification demandée (Paramètres › À propos) ; faux : Google Play n'a pas répondu. */
+    val onCheck: suspend () -> Boolean = { false },
 )
 
 /**

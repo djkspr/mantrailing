@@ -153,7 +153,10 @@ val HELP_SECTIONS = listOf(
     ),
     HelpSection(
         "updates", "Mises à jour",
-        listOf("Quand une nouvelle version est disponible, l'appli la propose à l'ouverture."),
+        listOf(
+            "Quand une nouvelle version est disponible, l'appli la propose à l'ouverture.",
+            "Pour vérifier vous-même : Paramètres › À propos › « Rechercher une mise à jour ».",
+        ),
     ),
 )
 

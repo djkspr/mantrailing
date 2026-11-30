@@ -102,6 +102,7 @@ class MainActivity : ComponentActivity() {
                         updateActions = UpdateActions(
                             onUpdate = { updates.start(updateLauncher) },
                             onInstall = updates::install,
+                            onCheck = { updates.check() },
                         ),
                     )
                 }
@@ -330,6 +331,9 @@ private fun App(
                         onLeave = vm::leaveTeam,
                     ),
                 ),
+                update = update,
+                // Vérification demandée : une mise à jour remise à « plus tard » est de nouveau proposée.
+                updateActions = updateActions.copy(onCheck = { updateLater = false; updateActions.onCheck() }),
             )
         }
         screen == Screen.PROGRESS -> {

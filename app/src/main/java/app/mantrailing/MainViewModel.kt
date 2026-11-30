@@ -798,7 +798,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             corridorMeters = corridorMeters.takeIf { instructor },
         )
         if (instructor) {
-            store.saveCorridorMeters(corridorMeters!!)
+            store.saveCorridorMeters(corridorMeters)
             _state.update { it.copy(corridorMeters = corridorMeters) }
         }
         var message: String? = null

@@ -1,5 +1,8 @@
 package app.mantrailing.ui
 
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import app.mantrailing.update.UpdateState
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -130,7 +133,13 @@ fun settingsSummary(page: SettingsPage, state: UiState, now: Long): String = whe
  * [initialPage] : page ouverte directement (tests, scènes de présentation).
  */
 @Composable
-fun SettingsScreen(state: UiState, actions: SettingsActions, initialPage: SettingsPage? = null) {
+fun SettingsScreen(
+    state: UiState,
+    actions: SettingsActions,
+    initialPage: SettingsPage? = null,
+    update: UpdateState = UpdateState.None,
+    updateActions: UpdateActions = UpdateActions(),
+) {
     var page by rememberSaveable { mutableStateOf(initialPage) }
     // Retour du téléphone : d'une rubrique vers le menu.
     BackHandler(enabled = page != null) { page = null }
@@ -156,14 +165,22 @@ fun SettingsScreen(state: UiState, actions: SettingsActions, initialPage: Settin
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                SettingsPageContent(page, state, actions, now) { page = it }
+                SettingsPageContent(page, state, actions, now, update, updateActions) { page = it }
             }
         }
     }
 }
 
 @Composable
-private fun SettingsPageContent(page: SettingsPage?, state: UiState, actions: SettingsActions, now: Long, onOpen: (SettingsPage?) -> Unit) {
+private fun SettingsPageContent(
+    page: SettingsPage?,
+    state: UiState,
+    actions: SettingsActions,
+    now: Long,
+    update: UpdateState,
+    updateActions: UpdateActions,
+    onOpen: (SettingsPage?) -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         when (page) {
             null -> SettingsMenu(state, now, actions.onOpenHelp) { onOpen(it) }
@@ -184,7 +201,7 @@ private fun SettingsPageContent(page: SettingsPage?, state: UiState, actions: Se
             }
             SettingsPage.NOTES -> QuickNotesSetting(state.quickNotes, actions.onQuickNotes)
             SettingsPage.OFFLINE -> OfflineMapsSetting(state.offlineZones, state.offlineDownload, actions.onDeleteOfflineZone)
-            SettingsPage.ABOUT -> AboutSetting(actions.onReplayTour)
+            SettingsPage.ABOUT -> AboutSetting(actions.onReplayTour, update, updateActions)
         }
     }
 }
@@ -284,10 +301,34 @@ private fun CollarsSetting(state: UiState, actions: SettingsActions) {
 }
 
 @Composable
-private fun AboutSetting(onReplayTour: () -> Unit) {
+private fun AboutSetting(onReplayTour: () -> Unit, update: UpdateState, updateActions: UpdateActions) {
     val uriHandler = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
+    // null : pas encore demandé ; vrai : Google Play a répondu ; faux : pas de réponse.
+    var answered by remember { mutableStateOf<Boolean?>(null) }
+    var checking by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Mantrailing ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    checking = true
+                    scope.launch {
+                        answered = updateActions.onCheck()
+                        checking = false
+                    }
+                },
+                enabled = !checking && update !is UpdateState.Downloading,
+                modifier = Modifier.testTag("check-update"),
+            ) { Text(if (checking) "Recherche…" else "Rechercher une mise à jour") }
+            if (checking) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        }
+        updateCheckText(answered, update)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("update-status")) }
+        when (update) {
+            is UpdateState.Available -> Button(onClick = updateActions.onUpdate, modifier = Modifier.testTag("about-update")) { Text("Mettre à jour") }
+            UpdateState.Downloaded -> Button(onClick = updateActions.onInstall, modifier = Modifier.testTag("about-install")) { Text("Redémarrer pour installer") }
+            else -> Unit
+        }
         TextButton(onClick = onReplayTour, modifier = Modifier.testTag("replay-tour")) { Text("Revoir le tour guidé") }
         TextButton(onClick = { uriHandler.openUri(PRIVACY_POLICY_URL) }) { Text("Politique de confidentialité") }
         Text(
@@ -295,6 +336,18 @@ private fun AboutSetting(onReplayTour: () -> Unit) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** Résultat d'une recherche de mise à jour, ou de ce que Google Play a déjà signalé ; null : rien à dire. */
+fun updateCheckText(answered: Boolean?, update: UpdateState): String? = when (update) {
+    is UpdateState.Available -> "Une nouvelle version est disponible sur Google Play (${update.versionCode})."
+    is UpdateState.Downloading -> "Téléchargement de la nouvelle version : ${update.percent} %."
+    UpdateState.Downloaded -> "Nouvelle version téléchargée : elle s'installe au redémarrage de l'appli."
+    UpdateState.None -> when (answered) {
+        true -> "Mantrailing est à jour."
+        false -> "Google Play ne répond pas : vérifiez la connexion. Une appli installée sans passer par le Play Store ne peut pas être vérifiée ici."
+        null -> null
     }
 }
 

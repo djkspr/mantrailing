@@ -69,20 +69,24 @@ class AppUpdates(private val manager: AppUpdateManager) {
 
     fun dispose() = manager.unregisterListener(listener)
 
-    /** Demande à Google Play s'il existe une version plus récente (à l'ouverture et au retour dans l'appli). */
-    suspend fun check() {
+    /**
+     * Demande à Google Play s'il existe une version plus récente (à l'ouverture, au retour dans l'appli, ou à la demande).
+     * Faux : Google Play n'a pas répondu (pas de réseau, appli installée hors du Play Store).
+     */
+    suspend fun check(): Boolean {
         val latest = try {
             manager.requestAppUpdateInfo()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return // Pas de Play Store, pas de réseau : rien à proposer, on réessaiera.
+            return false // Pas de Play Store, pas de réseau : rien à proposer, on réessaiera.
         }
         info = latest
         _state.value = updateStateOf(
             latest.updateAvailability(), latest.installStatus(), latest.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE),
             latest.availableVersionCode(), latest.bytesDownloaded(), latest.totalBytesToDownload(),
         )
+        return true
     }
 
     /** Lance le téléchargement (Google Play affiche sa confirmation). Faux : rien à mettre à jour. */
