@@ -26,7 +26,7 @@ for (let i = 0; i < 30; i++) {
 }
 
 console.log(color(36, '▶ Tests de l’API'));
-const run = spawnSync('npm', ['test'], { cwd: serverDir, stdio: 'inherit', shell: true });
+const run = spawnSync('npm test', { cwd: serverDir, stdio: 'inherit', shell: true });
 if (run.status !== 0) {
   console.log(color(31, '✗ Tests en échec : version non marquée.'));
   process.exit(run.status || 1);
