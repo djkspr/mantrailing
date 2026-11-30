@@ -38,7 +38,7 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  for (const table of ['items', 'invites', 'team_members', 'teams', 'sessions', 'users']) {
+  for (const table of ['live_notes', 'live_points', 'live_searches', 'items', 'invites', 'team_members', 'teams', 'sessions', 'users']) {
     await pool.query(`DELETE FROM ${table}`);
   }
 });
@@ -250,6 +250,95 @@ test('suppression du compte : perso effacé, équipes partagées conservées pou
   assert.deepEqual(rows.map((r) => r.item_id), ['c1']);
   const bobTeams = (await call('GET', '/me', { token: bob })).body.teams;
   assert.deepEqual(bobTeams.map((t) => [t.name, Object.keys(t.members).length]), [['Club', 1]]);
+});
+
+// ---------- Recherche en direct (mode coach) ----------
+
+/** Alice (maître-chien) et Bob (coach) dans la même équipe ; Carole n'en est pas. */
+async function liveTeam() {
+  const alice = await signIn('alice', 'Alice');
+  const bob = await signIn('bob', 'Bob');
+  const carole = await signIn('carole', 'Carole');
+  const team = (await call('POST', '/teams', { token: alice, body: { name: 'Club' } })).body;
+  const { code } = (await call('POST', `/teams/${team.id}/invites`, { token: alice })).body;
+  await call('POST', '/teams/join', { token: bob, body: { code } });
+  return { alice, bob, carole, team };
+}
+
+test('direct : le coach suit la trace du chien, ses notes arrivent au maître-chien', async () => {
+  const { alice, bob, team } = await liveTeam();
+  const live = `/spaces/${team.id}/live`;
+  assert.equal((await call('PUT', `${live}/s1`, { token: alice, body: { dogName: 'Rex', startedAt: 1000, trailId: 'p1' } })).status, 204);
+
+  const list = (await call('GET', live, { token: bob })).body.searches;
+  assert.deepEqual(
+    list.map((s) => [s.id, s.dogName, s.handlerName, s.startedAt, s.trailId, s.mine]),
+    [['s1', 'Rex', 'Alice', 1000, 'p1', false]],
+  );
+  assert.equal((await call('GET', live, { token: alice })).body.searches[0].mine, true);
+
+  const points = [1001, 1002, 1003].map((t) => ({ t, lat: 48 + t / 1e6, lon: 2 }));
+  assert.equal((await call('POST', `${live}/s1/points`, { token: alice, body: { points } })).body.received, 3);
+  // Envoi répété après une coupure réseau : rien en double.
+  await call('POST', `${live}/s1/points`, { token: alice, body: { points: points.slice(2) } });
+  let seen = (await call('GET', `${live}/s1?after=1001`, { token: bob })).body;
+  assert.deepEqual(seen.points.map((p) => p.t), [1002, 1003]);
+
+  const note = { id: 'n1', json: '{"type":"HESITATION","time":1002}' };
+  assert.equal((await call('POST', `${live}/s1/notes`, { token: bob, body: note })).status, 201);
+  await call('POST', `${live}/s1/notes`, { token: bob, body: note });
+  seen = (await call('GET', `${live}/s1`, { token: alice })).body;
+  assert.equal(seen.notes.length, 1);
+  assert.deepEqual([seen.notes[0].id, seen.notes[0].author, seen.notes[0].json], ['n1', 'Bob', note.json]);
+  const after = (await call('GET', `${live}/s1?notesAfter=${seen.notes[0].seq}`, { token: alice })).body;
+  assert.deepEqual(after.notes, []);
+
+  // Terminée : plus proposée, mais encore lisible (le coach rattrape les dernières positions).
+  await call('PUT', `${live}/s1`, { token: alice, body: { dogName: 'Rex', startedAt: 1000, ended: true } });
+  assert.deepEqual((await call('GET', live, { token: bob })).body.searches, []);
+  assert.equal((await call('GET', `${live}/s1`, { token: bob })).body.search.ended, true);
+});
+
+test('direct : hors de l’équipe rien n’est visible, seul le maître-chien publie sa trace', async () => {
+  const { alice, bob, carole, team } = await liveTeam();
+  const live = `/spaces/${team.id}/live`;
+  await call('PUT', `${live}/s1`, { token: alice, body: { dogName: 'Rex', startedAt: 1000 } });
+
+  assert.equal((await call('GET', live, { token: carole })).status, 404);
+  assert.equal((await call('GET', `${live}/s1`, { token: carole })).status, 404);
+  assert.equal((await call('POST', `${live}/s1/notes`, { token: carole, body: { id: 'n1', json: '{}' } })).status, 404);
+  // Bob ne peut ni réécrire la recherche d'Alice ni y ajouter des positions.
+  assert.equal((await call('PUT', `${live}/s1`, { token: bob, body: { dogName: 'Faux', startedAt: 1 } })).status, 404);
+  const p = { points: [{ t: 1, lat: 48, lon: 2 }] };
+  assert.equal((await call('POST', `${live}/s1/points`, { token: bob, body: p })).status, 404);
+  assert.equal((await call('GET', `${live}/inconnue`, { token: bob })).status, 404);
+  assert.equal((await call('PUT', `${live}/s2`, { token: alice, body: { dogName: '', startedAt: 1 } })).status, 400);
+});
+
+test('direct : recherches abandonnées masquées, effacées après 2 jours, et avec l’équipe', async () => {
+  const { alice, bob, team } = await liveTeam();
+  const live = `/spaces/${team.id}/live`;
+  await call('PUT', `${live}/old`, { token: alice, body: { dogName: 'Rex', startedAt: 1 } });
+  await call('POST', `${live}/old/points`, { token: alice, body: { points: [{ t: 1, lat: 48, lon: 2 }] } });
+  await pool.query("UPDATE live_searches SET updated_at = NOW() - INTERVAL 1 HOUR WHERE search_id = 'old'");
+  assert.deepEqual((await call('GET', live, { token: bob })).body.searches, []);
+
+  await pool.query("UPDATE live_searches SET updated_at = NOW() - INTERVAL 3 DAY WHERE search_id = 'old'");
+  await call('PUT', `${live}/new`, { token: alice, body: { dogName: 'Nala', startedAt: 2 } });
+  const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM live_points WHERE search_id = 'old'");
+  assert.equal(n, 0);
+  assert.equal((await call('GET', `${live}/old`, { token: bob })).status, 404);
+
+  await call('DELETE', `/teams/${team.id}/members/me`, { token: bob });
+  await call('DELETE', `/teams/${team.id}/members/me`, { token: alice });
+  const [[{ s }]] = await pool.query('SELECT COUNT(*) AS s FROM live_searches');
+  assert.equal(s, 0);
+});
+
+test('éléments « COACH » (notes du coach) synchronisés comme les autres', async () => {
+  const { alice, bob, team } = await liveTeam();
+  await push(bob, team.id, [item('c1', 5, '{"notes":[]}', 'COACH')]);
+  assert.deepEqual((await pull(alice, team.id)).body.items.map((i) => [i.kind, i.id]), [['COACH', 'c1']]);
 });
 
 test('version et routes inconnues', async () => {

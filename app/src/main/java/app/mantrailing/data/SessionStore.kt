@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.mantrailing.session.ActiveRecording
+import app.mantrailing.session.CoachRun
 import app.mantrailing.sync.CloudUser
 import app.mantrailing.sync.Team
 import kotlinx.serialization.builtins.ListSerializer
@@ -162,6 +163,22 @@ class SessionStore(private val context: Context) {
     }
 
     /** Dernière largeur de couloir choisie en mode formateur. */
+    /** Coaching en cours sur ce téléphone (mode coach). */
+    val coachRun: Flow<CoachRun?> = context.dataStore.data.map { p ->
+        p[COACH_RUN]?.let { runCatching { json.decodeFromString(CoachRun.serializer(), it) }.getOrNull() }
+    }
+
+    suspend fun saveCoachRun(run: CoachRun?) {
+        context.dataStore.edit { if (run == null) it.remove(COACH_RUN) else it[COACH_RUN] = json.encodeToString(CoachRun.serializer(), run) }
+    }
+
+    /** Recherches d'équipe suivies en direct par les autres membres (mode coach) ; oui par défaut. */
+    val liveSharing: Flow<Boolean> = context.dataStore.data.map { p -> p[LIVE_SHARING] ?: true }
+
+    suspend fun saveLiveSharing(enabled: Boolean) {
+        context.dataStore.edit { it[LIVE_SHARING] = enabled }
+    }
+
     val corridorMeters: Flow<Int> = context.dataStore.data.map { p -> p[CORRIDOR]?.toIntOrNull() ?: DEFAULT_CORRIDOR_METERS }
 
     suspend fun saveCorridorMeters(meters: Int) {
@@ -230,6 +247,8 @@ class SessionStore(private val context: Context) {
         val REC_DOG_ID = stringPreferencesKey("recording_dog_id")
         val REC_CORRIDOR = stringPreferencesKey("recording_corridor_m")
         val CORRIDOR = stringPreferencesKey("corridor_m")
+        val COACH_RUN = stringPreferencesKey("coach_run")
+        val LIVE_SHARING = booleanPreferencesKey("live_sharing")
         val REC_SPACE = stringPreferencesKey("recording_space_id")
         val REC_SOURCE = stringPreferencesKey("recording_source")
         val REC_STARTED = longPreferencesKey("recording_started_at")

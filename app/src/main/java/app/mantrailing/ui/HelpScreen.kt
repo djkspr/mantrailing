@@ -62,6 +62,15 @@ val HELP_SECTIONS = listOf(
         ),
     ),
     HelpSection(
+        "coach", "Mode coach",
+        listOf(
+            "Le coach note la recherche d'une équipe depuis son propre téléphone : menu ⋮ › « Coacher une recherche ». Coach et maître-chien doivent être dans la même équipe (Paramètres › Équipes).",
+            "En direct : les recherches en cours dans l'équipe sont proposées. Le coach voit la trace du chien se dessiner sur sa carte ; ses notes (hésitation, perte de piste…) s'affichent aussitôt sur le téléphone du maître-chien.",
+            "Sans réseau : choisissez « Sans le direct » et le chien. Les notes sont prises à leur heure et rejoignent la recherche du chien dès que les téléphones se synchronisent.",
+            "Dans la recherche enregistrée, les notes du coach sont placées sur la trace du chien, avec son nom. Le direct se coupe dans Paramètres › Équipes › « Recherches suivies en direct ».",
+        ),
+    ),
+    HelpSection(
         "instructor", "Mode formateur",
         listOf(
             "Pour encadrer une équipe : le formateur la suit avec son propre téléphone, sur lequel se trouve la piste (posée avec ce téléphone, reçue par une équipe ou importée en GPX). Le téléphone du maître-chien reste « à l'aveugle ».",

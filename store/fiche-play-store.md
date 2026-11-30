@@ -30,6 +30,7 @@ POUR PROGRESSER
 • Carnet d'entraînement : traceur, objet odorant, lieu, terrain, difficultés, récompense, note de l'équipe
 • Progrès de chaque chien : % de pistes trouvées, âge de piste, écart moyen, records, courbes sur 3 mois, 12 mois ou tout
 • Mode formateur : sur le téléphone du formateur, la piste reste visible avec un couloir de 10 à 50 m ; il vibre quand l'équipe en sort
+• Mode coach : depuis son téléphone, le coach suit la trace du chien en direct et prend ses notes, que le maître-chien reçoit aussitôt (ou qui rejoignent la recherche ensuite, sans réseau)
 
 SUR LE TERRAIN
 • Cartes hors ligne : téléchargez le plan IGN du terrain avant de partir dans un bois sans réseau

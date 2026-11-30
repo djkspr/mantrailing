@@ -317,6 +317,7 @@ private fun App(
                     onQuickNotes = vm::setQuickNotes,
                     onOpenHelp = { openHelp(Screen.SETTINGS) },
                     cloud = CloudActions(
+                        onLiveSharing = vm::setLiveSharing,
                         // Le choix du compte Google s'affiche au-dessus de l'activité.
                         onSignIn = { vm.signInCloud(context) },
                         onSignOut = vm::signOutCloud,
@@ -390,8 +391,12 @@ private fun App(
                 onFinishTour = vm::finishTour,
                 // Le type MIME d'un .gpx varie selon l'appli qui l'a enregistré : tous les fichiers sont proposés.
                 onImportGpx = { gpxPicker.launch(arrayOf("*/*")) },
-                onAddNote = vm::addNote,
-                onUndoNote = vm::undoLastNote,
+                // Pendant un coaching, les notes sont celles du coach.
+                onAddNote = { type, comment -> if (vm.state.value.coaching != null) vm.addCoachNote(type, comment) else vm.addNote(type, comment) },
+                onUndoNote = { if (vm.state.value.coaching != null) vm.undoCoachNote() else vm.undoLastNote() },
+                onLoadLiveSearches = vm::loadLiveSearches,
+                onStartCoaching = vm::startCoaching,
+                onFinishCoaching = vm::finishCoaching,
                 onUpdateNote = vm::updateNote,
                 onDeleteNote = vm::deleteNote,
                 onCommentLastNote = vm::commentLastNote,

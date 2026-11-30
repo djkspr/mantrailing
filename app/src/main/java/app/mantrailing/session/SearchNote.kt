@@ -96,11 +96,16 @@ data class SearchNote(
     val comment: String? = null,
     val lat: Double? = null,
     val lon: Double? = null,
+    /** Coach qui a pris la note depuis son téléphone (null : le maître-chien, ou le traceur). */
+    val author: String? = null,
 ) {
     val label: String get() = if (type == NoteType.FREE) comment?.takeIf { it.isNotBlank() } ?: type.label else type.label
 
-    /** Libellé avec la précision ajoutée (« Danger — chien au portail »). */
-    val detail: String get() = comment?.takeIf { it.isNotBlank() && type != NoteType.FREE }?.let { "${type.label} — $it" } ?: label
+    /** Libellé avec la précision ajoutée (« Danger — chien au portail »), et le coach qui l'a notée. */
+    val detail: String get() {
+        val base = comment?.takeIf { it.isNotBlank() && type != NoteType.FREE }?.let { "${type.label} — $it" } ?: label
+        return author?.let { "$base (coach : $it)" } ?: base
+    }
 }
 
 /** Écart maximal entre l'heure d'une note et la position de la trace la plus proche dans le temps. */

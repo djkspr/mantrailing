@@ -8,7 +8,7 @@ import java.io.File
 
 /** Ce qui est sauvegardé en ligne. Le nom est enregistré : ne pas renommer. */
 @Serializable
-enum class SyncKind { SESSION, TRAIL, DOG }
+enum class SyncKind { SESSION, TRAIL, DOG, COACH }
 
 /**
  * Un élément tel qu'il circule entre le téléphone et le serveur : son contenu JSON (absent s'il a été supprimé)

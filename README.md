@@ -16,6 +16,8 @@ Fonctionnalités (détail pour l'utilisateur : écran « Aide » de l'appli, `ui
 - **bilan** : piste et trace superposées, écarts, piste couverte, arrivée, notes placées ; **météo** Open-Meteo ;
 - **carnet d'entraînement** (traceur, objet odorant, terrain, difficultés, note) et **progrès** de chaque chien ;
 - **mode formateur** : piste visible avec un couloir, alerte (vibration) quand l'équipe en sort ;
+- **mode coach** : un membre de l'équipe note la recherche depuis son téléphone, en direct (trace du chien sur sa carte,
+  notes reçues par le maître-chien) ou sans réseau (notes rattachées ensuite à la recherche) ;
 - **cartes hors ligne** (zones IGN téléchargées avec l'OfflineManager de MapLibre) ;
 - **import GPX** (Garmin…, ou fichier ouvert directement avec l'appli), **export** rapport PDF et fichier GPX ;
 - plusieurs chiens, **sauvegarde en ligne** facultative et **équipes** (API `server/`, voir plus bas) : piste posée sur le

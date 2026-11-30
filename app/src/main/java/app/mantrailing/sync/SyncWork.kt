@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.mantrailing.data.AppStorage
 import app.mantrailing.data.SessionStore
+import app.mantrailing.session.CoachSession
 import app.mantrailing.session.Dog
 import app.mantrailing.session.LaidTrail
 import app.mantrailing.session.TrailSession
@@ -37,6 +38,7 @@ private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 class AppSyncStore(context: Context, private val spaceId: String?) : LocalSyncStore {
     private val sessions = AppStorage.sessions(context)
     private val trails = AppStorage.trails(context)
+    private val coaching = AppStorage.coaching(context)
     private val store = SessionStore(context)
 
     // Éléments qui ne sont plus qu'en ligne : jamais renvoyés (ils écraseraient la version complète du serveur).
@@ -46,7 +48,9 @@ class AppSyncStore(context: Context, private val spaceId: String?) : LocalSyncSt
             trails.list().filter { !it.archived && it.spaceId == spaceId }
                 .map { SyncItem(SyncKind.TRAIL, it.id, it.version, json = json.encodeToString(LaidTrail.serializer(), it)) } +
             store.dogs.first().filter { it.spaceId == spaceId }
-                .map { SyncItem(SyncKind.DOG, it.id, it.updatedAt, json = json.encodeToString(Dog.serializer(), it)) }
+                .map { SyncItem(SyncKind.DOG, it.id, it.updatedAt, json = json.encodeToString(Dog.serializer(), it)) } +
+            coaching.list().filter { it.spaceId == spaceId }
+                .map { SyncItem(SyncKind.COACH, it.id, it.version, json = json.encodeToString(CoachSession.serializer(), it)) }
 
     override suspend fun apply(item: SyncItem) {
         when (item.kind) {
@@ -59,6 +63,11 @@ class AppSyncStore(context: Context, private val spaceId: String?) : LocalSyncSt
                 val local = trails.load(item.id)
                 if (item.deleted) { if (local?.spaceId == spaceId) trails.delete(item.id) }
                 else trails.save(decode(item, LaidTrail.serializer()).copy(spaceId = spaceId))
+            }
+            SyncKind.COACH -> {
+                val local = coaching.load(item.id)
+                if (item.deleted) { if (local?.spaceId == spaceId) coaching.delete(item.id) }
+                else coaching.save(decode(item, CoachSession.serializer()).copy(spaceId = spaceId))
             }
             SyncKind.DOG -> {
                 val all = store.dogs.first()
@@ -100,6 +109,7 @@ class AppSyncStore(context: Context, private val spaceId: String?) : LocalSyncSt
             val trails = AppStorage.trails(context)
             val store = SessionStore(context)
             sessions.list().filter { it.spaceId == spaceId }.forEach { sessions.delete(it.id) }
+            AppStorage.coaching(context).let { c -> c.list().filter { it.spaceId == spaceId }.forEach { c.delete(it.id) } }
             trails.list().filter { it.spaceId == spaceId }.forEach { trails.delete(it.id) }
             val dogs = store.dogs.first().filter { it.spaceId != spaceId }
             store.saveDogs(dogs, store.activeDogId.first()?.takeIf { id -> dogs.any { it.id == id } } ?: dogs.firstOrNull()?.id)

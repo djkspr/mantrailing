@@ -32,6 +32,11 @@ import app.mantrailing.offline.downloadArea
 import app.mantrailing.offline.estimateTiles
 import app.mantrailing.recording.PhoneRecordingService
 import app.mantrailing.session.ActiveRecording
+import app.mantrailing.sync.LiveSearch
+import app.mantrailing.sync.LiveApi
+import app.mantrailing.session.withCoachNotes
+import app.mantrailing.session.CoachSession
+import app.mantrailing.session.CoachRun
 import app.mantrailing.session.DEFAULT_KEEP_ON_PHONE_DAYS
 import app.mantrailing.session.DEFAULT_QUICK_NOTES
 import app.mantrailing.session.Dog
@@ -112,6 +117,16 @@ data class TimeRange(val date: LocalDate, val start: LocalTime, val end: LocalTi
     }
 }
 
+/** Coaching en direct : trace du chien reçue du téléphone du maître-chien. */
+data class CoachLive(
+    val track: List<Position> = emptyList(),
+    /** Dernière lecture réussie (secondes). */
+    val lastReadAt: Long? = null,
+    val online: Boolean = false,
+    /** Le maître-chien a terminé sa recherche. */
+    val ended: Boolean = false,
+)
+
 /** Le super live Weenect dure quelques minutes : redemandé avant qu'il s'arrête. */
 private const val WEENECT_LIVE_RENEW_MS = 4 * 60_000L
 
@@ -181,6 +196,24 @@ data class UiState(
     val offlineZones: List<OfflineZone> = emptyList(),
     /** Téléchargement de carte en cours. */
     val offlineDownload: OfflineDownload? = null,
+    /** Mode coach : recherche d'un autre coachée depuis ce téléphone. */
+    val coaching: CoachRun? = null,
+    /** Notes prises pendant ce coaching. */
+    val coachNotes: List<SearchNote> = emptyList(),
+    /** Coaching d'une recherche suivie en direct : trace du chien reçue. */
+    val coachLive: CoachLive? = null,
+    /** Recherches en cours dans l'équipe choisie, à coacher en direct (null : en cours de lecture). */
+    val liveSearches: List<LiveSearch>? = emptyList(),
+    /** Lecture des recherches en direct impossible (pas de réseau…). */
+    val liveSearchesFailed: Boolean = false,
+    /** Recherche en cours ici, suivie en direct par l'équipe : notes des coachs reçues. */
+    val liveCoachNotes: List<SearchNote> = emptyList(),
+    /** Recherche en cours ici publiée en direct pour l'équipe (dernier envoi réussi). */
+    val liveOnline: Boolean = false,
+    /** Recherches d'équipe suivies en direct par les autres membres. */
+    val liveSharing: Boolean = true,
+    /** Notes des coachs, rattachées aux recherches à l'affichage. */
+    val coachSessions: List<CoachSession> = emptyList(),
 ) {
     val activeDog: Dog? get() = dogs.find { it.id == activeDogId }
 
@@ -252,6 +285,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = AppStorage.sessions(app)
     private val trailRepository = AppStorage.trails(app)
     private val notesBuffer = NotesBuffer(File(app.filesDir, "recording/notes.jsonl"))
+    private val coachBuffer = NotesBuffer(File(app.filesDir, "coach-run/notes.jsonl"))
+    private val coachRepository = AppStorage.coaching(app)
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -279,6 +314,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     recordingNotes = if (recording != null) withContext(Dispatchers.IO) { notesBuffer.read() } else emptyList(),
                     showTour = !store.tourDone.first() && recording == null,
                     corridorMeters = store.corridorMeters.first(),
+                    liveSharing = store.liveSharing.first(),
                     // Mode formateur repris après un redémarrage : la piste reste affichée.
                     trailLine = if (recording?.corridorMeters != null) trails.find { t -> t.id == recording.trailId }?.points.orEmpty() else emptyList(),
                 )
@@ -287,6 +323,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             store.saveDogs(dogs, activeDogId)
             if (tractive != null && dogs.none { it.tractivePetId != null }) syncTractiveDogs()
             if (weenect != null && dogs.none { it.weenectTrackerId != null }) syncWeenectDogs()
+            // Appli relancée pendant une recherche d'équipe : elle reste suivie en direct.
+            if (recording?.kind == RecordingKind.SEARCH) publishLive(recording)
             // Appli relancée pendant une recherche au collier Weenect : le super live est entretenu.
             if (recording?.source == TrackSource.WEENECT) keepWeenectLive(recording)
             // Appli relancée pendant un enregistrement au GPS du téléphone : on le reprend.
@@ -309,6 +347,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             PhoneRecordingService.corridorStatus.collect { status -> _state.update { it.copy(corridor = status) } }
         }
         viewModelScope.launch { initCloud() }
+        viewModelScope.launch {
+            val coaching = store.coachRun.first()
+            val coachSessions = withContext(Dispatchers.IO) { coachRepository.list() }
+            val coachNotes = if (coaching != null) withContext(Dispatchers.IO) { coachBuffer.read() } else emptyList()
+            _state.update { it.copy(coaching = coaching, coachNotes = coachNotes, coachSessions = coachSessions) }
+            if (coaching?.searchId != null) followLive(coaching)
+        }
     }
 
     // ---------- Sauvegarde en ligne et équipes ----------
@@ -358,13 +403,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun reloadFromDisk() {
         val sessions = withContext(Dispatchers.IO) { repository.list() }
         val trails = withContext(Dispatchers.IO) { trailRepository.list() }
+        val coachSessions = withContext(Dispatchers.IO) { coachRepository.list() }
         val dogs = store.dogs.first()
         val activeDogId = store.activeDogId.first()?.takeIf { id -> dogs.any { it.id == id } } ?: dogs.firstOrNull()?.id
         _state.update { s ->
             s.copy(
-                sessions = sessions, trails = trails, dogs = dogs, activeDogId = activeDogId,
+                sessions = sessions, trails = trails, dogs = dogs, activeDogId = activeDogId, coachSessions = coachSessions,
                 // Élément affiché supprimé ailleurs (ou équipe quittée) : on le referme.
-                openedSession = s.openedSession?.takeIf { o -> sessions.any { it.id == o.id } },
+                openedSession = s.openedSession?.let { o -> sessions.find { it.id == o.id }?.withCoachNotes(coachSessions) },
                 openedTrail = s.openedTrail?.takeIf { o -> trails.any { it.id == o.id } },
             )
         }
@@ -843,6 +889,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         store.saveLastSpaceId(recording.spaceId)
         _state.update { it.copy(lastSpaceId = recording.spaceId) }
         _state.update { it.copy(recording = recording, recordingNotes = emptyList(), message = message).clearedDisplay() }
+        publishLive(recording)
         // Mode formateur : la piste suivie est affichée pendant la recherche.
         if (instructor) {
             val guide = _state.value.trails.find { it.id == trailId }?.let { fullTrail(it) }
@@ -963,6 +1010,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun finishSearch(recording: ActiveRecording, outcome: NoteType?) {
         val endedAt = Instant.now().epochSecond
+        endLive(recording)
         // Issue choisie en terminant : notée à l'heure de fin (écrite avant la relecture des notes).
         if (outcome != null) withContext(Dispatchers.IO) { notesBuffer.append(SearchNote(UUID.randomUUID().toString(), endedAt, outcome)) }
         // Sorties du couloir (mode formateur), lues avant l'arrêt du GPS qui les efface.
@@ -1095,7 +1143,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun showSession(session: TrailSession) = _state.update {
+    private fun showSession(stored: TrailSession) = _state.update {
+        // Notes des coachs de l'équipe rattachées à l'affichage (elles restent à part dans la sauvegarde).
+        val session = stored.withCoachNotes(it.coachSessions)
         it.copy(
             openedSession = session, openedTrail = null, demo = false, segments = session.segments,
             stats = TrackStats.of(session.segments), trailLine = session.trail, notes = session.notes, trailNotes = session.trailNotes,
@@ -1123,6 +1173,209 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         showSession(updated)
+    }
+
+    // ---------- Mode coach ----------
+
+    /** Recherches en cours dans l'équipe [spaceId], à coacher en direct (celle de ce téléphone exclue). */
+    fun loadLiveSearches(spaceId: String) {
+        _state.update { it.copy(liveSearches = null, liveSearchesFailed = false) }
+        viewModelScope.launch {
+            val api = CloudConfig.api(getApplication())
+            val list = api?.let { runCatching { LiveApi(it).searches(spaceId) }.getOrNull() }
+            val here = _state.value.recording?.id
+            _state.update { it.copy(liveSearches = list?.filter { s -> s.id != here }.orEmpty(), liveSearchesFailed = list == null) }
+        }
+    }
+
+    /**
+     * Commence à coacher la recherche de [dogName] dans l'équipe [spaceId] ; [live] : recherche suivie en direct
+     * (trace du chien sur la carte, notes transmises au maître-chien pendant la recherche).
+     */
+    fun startCoaching(spaceId: String, dogName: String, dogId: String?, live: LiveSearch?) = run {
+        val s = _state.value
+        if (s.recording != null || s.coaching != null) return@run
+        val coaching = CoachRun(
+            UUID.randomUUID().toString(), spaceId, Instant.now().epochSecond, live?.dogName ?: dogName.trim().ifEmpty { "Chien" },
+            dogId.takeIf { live == null }, live?.id, live?.handlerName, live?.trailId,
+        )
+        withContext(Dispatchers.IO) { coachBuffer.clear() }
+        store.saveCoachRun(coaching)
+        val trail = coaching.trailId?.let { id -> s.trails.find { it.id == id } }
+        _state.update {
+            it.copy(coaching = coaching, coachNotes = emptyList(), coachLive = live?.let { CoachLive() }).clearedDisplay()
+                .copy(trailLine = trail?.points.orEmpty(), trailNotes = trail?.notes.orEmpty())
+        }
+        if (coaching.searchId != null) followLive(coaching)
+    }
+
+    /** Note du coach, à l'heure où elle est prise ; transmise tout de suite au maître-chien en direct. */
+    fun addCoachNote(type: NoteType, comment: String? = null) {
+        val coaching = _state.value.coaching ?: return
+        val note = SearchNote(UUID.randomUUID().toString(), Instant.now().epochSecond, type, comment?.trim()?.takeIf { it.isNotEmpty() })
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { coachBuffer.append(note) }
+            _state.update { it.copy(coachNotes = it.coachNotes + note) }
+            refreshCoachMap()
+            if (coaching.searchId != null) sendCoachNotes(coaching)
+        }
+    }
+
+    fun undoCoachNote() {
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) { coachBuffer.removeLast() } ?: return@launch
+            sentCoachNotes -= removed.id
+            _state.update { it.copy(coachNotes = it.coachNotes.filter { n -> n.id != removed.id }) }
+            refreshCoachMap()
+        }
+    }
+
+    /** Fin du coaching : les notes sont gardées et partagées avec l'équipe, elles rejoindront la recherche du chien. */
+    fun finishCoaching() = run {
+        val coaching = _state.value.coaching ?: return@run
+        coachFollow?.cancel()
+        val notes = withContext(Dispatchers.IO) { coachBuffer.read() }
+        // Dernier envoi en direct des notes pas encore parties (le maître-chien les voit avant de terminer).
+        if (coaching.searchId != null) runCatching { sendCoachNotes(coaching) }
+        val message = if (notes.isEmpty()) {
+            "Coaching terminé, sans note."
+        } else {
+            val saved = CoachSession(
+                coaching.id, coaching.spaceId, coaching.startedAt, Instant.now().epochSecond, coaching.dogName, coaching.dogId,
+                coaching.searchId, CloudAccount.current(getApplication())?.name, notes, updatedAt = System.currentTimeMillis(),
+            )
+            withContext(Dispatchers.IO) { coachRepository.save(saved) }
+            syncChanges()
+            _state.update { it.copy(coachSessions = listOf(saved) + it.coachSessions) }
+            "${notes.size} note${if (notes.size > 1) "s" else ""} de coach enregistrée${if (notes.size > 1) "s" else ""} : elles rejoignent la recherche de ${coaching.dogName} dans l'équipe."
+        }
+        withContext(Dispatchers.IO) { coachBuffer.clear() }
+        store.saveCoachRun(null)
+        sentCoachNotes.clear()
+        _state.update { it.copy(coaching = null, coachNotes = emptyList(), coachLive = null, message = message).clearedDisplay() }
+    }
+
+    /** Notes déjà transmises au maître-chien (une note renvoyée est ignorée par le serveur). */
+    private val sentCoachNotes = mutableSetOf<String>()
+    private var coachFollow: Job? = null
+
+    private suspend fun sendCoachNotes(coaching: CoachRun) {
+        val team = coaching.spaceId ?: return
+        val searchId = coaching.searchId ?: return
+        val api = CloudConfig.api(getApplication()) ?: return
+        val pending = _state.value.coachNotes.filter { it.id !in sentCoachNotes }
+        for (note in pending) {
+            runCatching { LiveApi(api).sendNote(team, searchId, note) }.onSuccess { sentCoachNotes += note.id }.onFailure { return }
+        }
+    }
+
+    /** Coaching en direct : trace du chien lue toutes les quelques secondes, notes en attente renvoyées. */
+    private fun followLive(coaching: CoachRun) {
+        coachFollow?.cancel()
+        coachFollow = viewModelScope.launch {
+            val team = coaching.spaceId ?: return@launch
+            val searchId = coaching.searchId ?: return@launch
+            var after = 0L
+            while (_state.value.coaching?.id == coaching.id) {
+                val api = CloudConfig.api(getApplication())
+                val update = api?.let { runCatching { LiveApi(it).read(team, searchId, after, notesAfter = NO_NOTES) }.getOrNull() }
+                if (update != null) {
+                    after = update.points.lastOrNull()?.time ?: after
+                    _state.update { s ->
+                        val live = s.coachLive ?: CoachLive()
+                        s.copy(coachLive = live.copy(track = live.track + update.points, lastReadAt = Instant.now().epochSecond, online = true, ended = update.search.ended))
+                    }
+                    refreshCoachMap()
+                    sendCoachNotes(coaching)
+                } else {
+                    _state.update { s -> s.copy(coachLive = (s.coachLive ?: CoachLive()).copy(online = false)) }
+                }
+                delay(LIVE_FOLLOW_MS)
+            }
+        }
+    }
+
+    /** Carte du coach : trace du chien reçue en direct, ses notes placées dessus. */
+    private fun refreshCoachMap() = _state.update { s ->
+        val track = s.coachLive?.track.orEmpty()
+        s.copy(segments = if (track.isEmpty()) emptyList() else listOf(track), notes = locateNotes(s.coachNotes, track))
+    }
+
+    /** Partager ses recherches d'équipe en direct (mode coach) ; réglage des équipes. */
+    fun setLiveSharing(enabled: Boolean) {
+        viewModelScope.launch {
+            store.saveLiveSharing(enabled)
+            _state.update { it.copy(liveSharing = enabled) }
+        }
+    }
+
+    // ---------- Recherche d'équipe suivie en direct (côté maître-chien) ----------
+
+    private var livePublisher: Job? = null
+
+    /**
+     * Recherche d'équipe en cours ici : publiée pour que les autres membres la coachent. La trace du chien part toutes
+     * les 5 s (GPS du téléphone) ou toutes les 30 s (collier, lue chez le fabricant), et les notes des coachs arrivent.
+     * Sans réseau, on réessaie : rien n'est perdu, la recherche est enregistrée sur le téléphone comme d'habitude.
+     */
+    private fun publishLive(recording: ActiveRecording) {
+        val team = recording.spaceId ?: return
+        val cloud = _state.value.cloud
+        if (!_state.value.liveSharing || recording.kind != RecordingKind.SEARCH) return
+        livePublisher?.cancel()
+        livePublisher = viewModelScope.launch {
+            if (!cloud.enabled && CloudAccount.current(getApplication()) == null) return@launch
+            var published = false
+            var sentUpTo = 0L
+            var notesAfter = 0L
+            var lastCollarRead = 0L
+            while (_state.value.recording?.id == recording.id) {
+                val api = CloudConfig.api(getApplication())
+                if (api != null) {
+                    val live = LiveApi(api)
+                    val ok = runCatching {
+                        if (!published) {
+                            live.publish(team, recording.id, recording.dogName, recording.startedAt, recording.trailId)
+                            published = true
+                        }
+                        val now = Instant.now().epochSecond
+                        val points = when {
+                            recording.source == TrackSource.PHONE -> PhoneRecordingService.track.value
+                            recording.source.isCollar && now - lastCollarRead >= COLLAR_LIVE_S -> {
+                                lastCollarRead = now
+                                fetchCollarTrack(recording.source, recording.dogId, recording.startedAt, now).flatten()
+                            }
+                            else -> emptyList()
+                        }.filter { it.time > sentUpTo }
+                        if (points.isNotEmpty()) {
+                            live.sendPoints(team, recording.id, points)
+                            sentUpTo = points.maxOf { it.time }
+                        }
+                        val update = live.read(team, recording.id, after = NO_POINTS, notesAfter = notesAfter)
+                        if (update.notes.isNotEmpty()) {
+                            notesAfter = update.notes.maxOf { it.seq }
+                            val known = _state.value.liveCoachNotes.map { it.id }.toSet()
+                            val fresh = update.notes.map { it.note }.filter { it.id !in known }
+                            if (fresh.isNotEmpty()) _state.update { it.copy(liveCoachNotes = it.liveCoachNotes + fresh) }
+                        }
+                    }.isSuccess
+                    _state.update { it.copy(liveOnline = ok) }
+                }
+                delay(LIVE_PUBLISH_MS)
+            }
+        }
+    }
+
+    /** Recherche terminée : plus proposée aux coachs (essai unique, sans réseau elle disparaît d'elle-même). */
+    private fun endLive(recording: ActiveRecording) {
+        livePublisher?.cancel()
+        livePublisher = null
+        _state.update { it.copy(liveCoachNotes = emptyList(), liveOnline = false) }
+        val team = recording.spaceId ?: return
+        viewModelScope.launch {
+            val api = CloudConfig.api(getApplication()) ?: return@launch
+            runCatching { LiveApi(api).publish(team, recording.id, recording.dogName, recording.startedAt, recording.trailId, ended = true) }
+        }
     }
 
     /** Appli à l'écran : coup d'œil aux équipes chaque minute, pour voir arriver une piste posée par un autre membre. */
@@ -1505,6 +1758,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Lance une action réseau : indicateur d'attente, message d'erreur, déconnexion si le jeton est refusé. */
     private companion object {
         const val TEAM_WATCH_MS = 60_000L
+        const val LIVE_PUBLISH_MS = 5_000L
+        const val LIVE_FOLLOW_MS = 4_000L
+        /** Collier : trace relue chez le fabricant toutes les 30 s pendant la recherche suivie en direct. */
+        const val COLLAR_LIVE_S = 30L
+        /** Curseurs « tout est déjà lu » : positions (secondes) ou notes, quand seules les autres intéressent. */
+        const val NO_POINTS = 1_000_000_000_000L
+        const val NO_NOTES = 1_000_000_000_000_000L
     }
 
     private fun run(block: suspend () -> Unit) {

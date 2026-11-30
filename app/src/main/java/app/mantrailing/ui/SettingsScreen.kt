@@ -197,7 +197,7 @@ private fun SettingsPageContent(
                 )
                 OutlinedButton(onClick = { onOpen(SettingsPage.BACKUP) }) { Text("Sauvegarde en ligne") }
             } else {
-                TeamsSetting(state.cloud, actions.cloud)
+                TeamsSetting(state.cloud, actions.cloud, state.liveSharing)
             }
             SettingsPage.NOTES -> QuickNotesSetting(state.quickNotes, actions.onQuickNotes)
             SettingsPage.OFFLINE -> OfflineMapsSetting(state.offlineZones, state.offlineDownload, actions.onDeleteOfflineZone)

@@ -27,7 +27,7 @@ after(async () => {
 const counter = async () => Number((await knex('counters').where({ name: 'items' }).first()).value);
 
 test('base vide : toutes les migrations appliquées, données de référence posées', async () => {
-  assert.deepEqual(first.migrations.files, ['20261117_01_initial_schema.js']);
+  assert.deepEqual(first.migrations.files, ['20261117_01_initial_schema.js', '20261130_01_live_searches.js']);
   assert.deepEqual(first.seeds.map((f) => path.basename(f)), ['20261117_counters_seed.js']);
   for (const table of ['users', 'sessions', 'teams', 'team_members', 'invites', 'items', 'counters']) {
     assert.ok(await knex.schema.hasTable(table), table);
@@ -46,7 +46,7 @@ test('retour en arrière puis réapplication', async () => {
   await knex.migrate.rollback(undefined, true);
   assert.equal(await knex.schema.hasTable('items'), false);
   const reapplied = await runMigrationsAndSeeds(knex);
-  assert.deepEqual(reapplied.migrations.files, ['20261117_01_initial_schema.js']);
+  assert.deepEqual(reapplied.migrations.files, ['20261117_01_initial_schema.js', '20261130_01_live_searches.js']);
   assert.equal(await counter(), 0);
 });
 

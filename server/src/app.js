@@ -14,6 +14,11 @@ const PULL_PAGE = 200;
 const INVITE_DAYS = 7;
 const INVITE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const MAX_TEAMS_PER_USER = 50;
+/** Recherche en direct : listée si non terminée et mise à jour depuis moins de 30 min ; effacée après 2 jours. */
+const LIVE_ACTIVE_MINUTES = 30;
+const LIVE_KEEP_HOURS = 48;
+const MAX_LIVE_POINTS_PER_CALL = 600;
+const MAX_LIVE_POINTS_READ = 20_000;
 
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const randomId = (length, alphabet) =>
@@ -27,12 +32,26 @@ class HttpError extends Error {
 }
 
 const itemSchema = z.object({
-  kind: z.enum(['SESSION', 'TRAIL', 'DOG']),
+  kind: z.enum(['SESSION', 'TRAIL', 'DOG', 'COACH']),
   id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
   updatedAt: z.number().int().nonnegative(),
   deleted: z.boolean(),
   json: z.string().max(MAX_ITEM_JSON).nullable(),
 });
+
+const liveIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const liveSearchSchema = z.object({
+  dogName: z.string().trim().min(1).max(60),
+  startedAt: z.number().int().nonnegative(),
+  trailId: liveIdSchema.nullable().optional(),
+  ended: z.boolean().optional(),
+});
+const livePointsSchema = z.object({
+  points: z
+    .array(z.object({ t: z.number().int().nonnegative(), lat: z.number().min(-90).max(90), lon: z.number().min(-180).max(180) }))
+    .max(MAX_LIVE_POINTS_PER_CALL),
+});
+const liveNoteSchema = z.object({ id: liveIdSchema, json: z.string().min(2).max(4000) });
 
 /**
  * API de la sauvegarde en ligne de Mantrailing.
@@ -139,6 +158,9 @@ function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, dep
     ...authed(async (req, res) => {
       for (const team of await teamsOf(req.user.id)) await leaveTeam(req.user.id, team.id);
       await db.deleteFrom('items').where('space', '=', `u:${req.user.id}`).execute();
+      // Ses recherches en direct (positions de son chien), là où elles sont encore.
+      const live = await db.selectFrom('live_searches').select(['space', 'search_id']).where('user_id', '=', req.user.id).execute();
+      for (const row of live) await deleteLive(row.space, row.search_id);
       await db.deleteFrom('users').where('id', '=', req.user.id).execute();
       res.status(204).end();
     })
@@ -297,6 +319,165 @@ function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, dep
     })
   );
 
+  // ---------- Recherche en direct (mode coach) ----------
+  // Le téléphone du maître-chien publie la recherche en cours et la trace du chien ; les autres membres de l'équipe
+  // la suivent et y ajoutent leurs notes, qu'il reçoit pendant la recherche. Rien n'y reste plus de 2 jours.
+
+  /** La recherche en direct [searchId] de l'espace, ou 404. */
+  async function liveSearch(space, searchId) {
+    const row = await db
+      .selectFrom('live_searches')
+      .selectAll()
+      .where('space', '=', space)
+      .where('search_id', '=', liveIdSchema.parse(searchId))
+      .executeTakeFirst();
+    if (!row) throw new HttpError(404, 'Introuvable.');
+    return row;
+  }
+
+  /** Le maître-chien publie (met à jour, termine) sa recherche ; seul celui qui l'a lancée peut la modifier. */
+  app.put(
+    '/spaces/:space/live/:searchId',
+    ...authed(async (req, res) => {
+      const space = await spaceOf(req);
+      const searchId = liveIdSchema.parse(req.params.searchId);
+      const body = liveSearchSchema.parse(req.body);
+      await purgeOldLive();
+      const existing = await db
+        .selectFrom('live_searches')
+        .select('user_id')
+        .where('space', '=', space)
+        .where('search_id', '=', searchId)
+        .executeTakeFirst();
+      if (existing && Number(existing.user_id) !== Number(req.user.id)) throw new HttpError(404, 'Introuvable.');
+      const values = {
+        dog_name: body.dogName,
+        handler_name: req.user.name,
+        started_at: body.startedAt,
+        trail_id: body.trailId ?? null,
+        ended: body.ended ?? false,
+        updated_at: new Date(),
+      };
+      if (existing) {
+        await db.updateTable('live_searches').set(values).where('space', '=', space).where('search_id', '=', searchId).execute();
+      } else {
+        await db.insertInto('live_searches').values({ space, search_id: searchId, user_id: req.user.id, ...values }).execute();
+      }
+      res.status(204).end();
+    })
+  );
+
+  /** Positions du chien, envoyées au fil de la recherche (une position déjà reçue est ignorée). */
+  app.post(
+    '/spaces/:space/live/:searchId/points',
+    ...authed(async (req, res) => {
+      const space = await spaceOf(req);
+      const search = await liveSearch(space, req.params.searchId);
+      if (Number(search.user_id) !== Number(req.user.id)) throw new HttpError(404, 'Introuvable.');
+      const { points } = livePointsSchema.parse(req.body);
+      if (points.length) {
+        await db
+          .insertInto('live_points')
+          .ignore()
+          .values(points.map((p) => ({ space, search_id: search.search_id, t: p.t, lat: p.lat, lon: p.lon })))
+          .execute();
+      }
+      await db
+        .updateTable('live_searches')
+        .set({ updated_at: new Date() })
+        .where('space', '=', space)
+        .where('search_id', '=', search.search_id)
+        .execute();
+      res.json({ received: points.length });
+    })
+  );
+
+  /** Recherches en cours dans l'espace, à suivre. */
+  app.get(
+    '/spaces/:space/live',
+    ...authed(async (req, res) => {
+      const space = await spaceOf(req);
+      const rows = await db
+        .selectFrom('live_searches')
+        .selectAll()
+        .where('space', '=', space)
+        .where('ended', '=', false)
+        .where('updated_at', '>', new Date(Date.now() - LIVE_ACTIVE_MINUTES * 60_000))
+        .orderBy('started_at', 'desc')
+        .execute();
+      res.json({ searches: rows.map((row) => toLiveSearch(row, req.user.id)) });
+    })
+  );
+
+  /** Une recherche en direct : positions après [after] (secondes), notes après [notesAfter] (numéro d'arrivée). */
+  app.get(
+    '/spaces/:space/live/:searchId',
+    ...authed(async (req, res) => {
+      const space = await spaceOf(req);
+      const search = await liveSearch(space, req.params.searchId);
+      const after = z.coerce.number().int().nonnegative().catch(0).parse(req.query.after ?? 0);
+      const notesAfter = z.coerce.number().int().nonnegative().catch(0).parse(req.query.notesAfter ?? 0);
+      const points = await db
+        .selectFrom('live_points')
+        .select(['t', 'lat', 'lon'])
+        .where('space', '=', space)
+        .where('search_id', '=', search.search_id)
+        .where('t', '>', after)
+        .orderBy('t')
+        .limit(MAX_LIVE_POINTS_READ)
+        .execute();
+      const notes = await db
+        .selectFrom('live_notes')
+        .select(['seq', 'note_id', 'author', 'json'])
+        .where('space', '=', space)
+        .where('search_id', '=', search.search_id)
+        .where('seq', '>', notesAfter)
+        .orderBy('seq')
+        .execute();
+      res.json({
+        search: toLiveSearch(search, req.user.id),
+        points: points.map((p) => ({ t: Number(p.t), lat: Number(p.lat), lon: Number(p.lon) })),
+        notes: notes.map((n) => ({ seq: Number(n.seq), id: n.note_id, author: n.author, json: n.json })),
+      });
+    })
+  );
+
+  /** Note d'un membre de l'équipe (coach) sur la recherche en cours ; renvoyée une seconde fois, elle est ignorée. */
+  app.post(
+    '/spaces/:space/live/:searchId/notes',
+    ...authed(async (req, res) => {
+      const space = await spaceOf(req);
+      const search = await liveSearch(space, req.params.searchId);
+      const { id, json } = liveNoteSchema.parse(req.body);
+      await db
+        .insertInto('live_notes')
+        .ignore()
+        .values({ space, search_id: search.search_id, note_id: id, author: req.user.name, json })
+        .execute();
+      res.status(201).json({ id });
+    })
+  );
+
+  /** Recherches en direct de plus de 2 jours : effacées (elles sont dans la sauvegarde). */
+  async function purgeOldLive() {
+    const old = await db
+      .selectFrom('live_searches')
+      .select(['space', 'search_id'])
+      .where('updated_at', '<', new Date(Date.now() - LIVE_KEEP_HOURS * 3_600_000))
+      .limit(100)
+      .execute();
+    for (const row of old) await deleteLive(row.space, row.search_id);
+  }
+
+  /** Données en direct d'une recherche, ou de tout l'espace sans [searchId]. */
+  async function deleteLive(space, searchId) {
+    for (const table of ['live_points', 'live_notes', 'live_searches']) {
+      let query = db.deleteFrom(table).where('space', '=', space);
+      if (searchId) query = query.where('search_id', '=', searchId);
+      await query.execute();
+    }
+  }
+
   // ---------- Erreurs ----------
 
   app.use((_req, _res, next) => next(new HttpError(404, 'Introuvable.')));
@@ -359,6 +540,7 @@ function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, dep
       .executeTakeFirstOrThrow();
     if (Number(count) === 0) {
       await db.deleteFrom('items').where('space', '=', `t:${teamId}`).execute();
+      await deleteLive(`t:${teamId}`);
       await db.deleteFrom('teams').where('id', '=', teamId).execute();
     }
   }
@@ -368,6 +550,20 @@ function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, dep
 
 function publicUser(user) {
   return { id: String(user.id), email: user.email, name: user.name };
+}
+
+/** Recherche en direct telle que les membres la voient ; [mine] : lancée par celui qui demande. */
+function toLiveSearch(row, userId) {
+  return {
+    id: row.search_id,
+    dogName: row.dog_name,
+    handlerName: row.handler_name,
+    startedAt: Number(row.started_at),
+    trailId: row.trail_id,
+    ended: Boolean(row.ended),
+    mine: Number(row.user_id) === Number(userId),
+    updatedAt: new Date(row.updated_at).toISOString(),
+  };
 }
 
 function toItem(row) {

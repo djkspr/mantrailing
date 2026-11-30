@@ -73,6 +73,7 @@ import app.mantrailing.session.SearchNote
 import app.mantrailing.session.TrackSource
 import app.mantrailing.session.locateNotes
 import app.mantrailing.session.trailCandidates
+import app.mantrailing.sync.LiveSearch
 import app.mantrailing.track.CORRIDOR_CHOICES
 import app.mantrailing.track.CorridorStatus
 import app.mantrailing.track.DEFAULT_CORRIDOR_METERS
@@ -120,6 +121,10 @@ data class TrackActions(
     val onOpenLog: () -> Unit = {},
     /** Associer à la recherche affichée la piste du traceur (null : la retirer). */
     val onLinkTrail: (String?) -> Unit = {},
+    /** Mode coach : recherches en cours dans une équipe, début et fin du coaching. */
+    val onLoadLiveSearches: (teamId: String) -> Unit = {},
+    val onStartCoaching: (teamId: String, dogName: String, dogId: String?, live: LiveSearch?) -> Unit = { _, _, _, _ -> },
+    val onFinishCoaching: () -> Unit = {},
     /** Choisir un fichier GPX à importer (Garmin, autre appareil ou appli). */
     val onImportGpx: () -> Unit = {},
     /** Écran d'aide (mode d'emploi). */
@@ -150,6 +155,7 @@ fun TrackScreen(
     var visibleArea by remember { mutableStateOf<Area?>(null) }
     var askDownload by remember { mutableStateOf<Area?>(null) }
     var linkTrail by remember { mutableStateOf(false) }
+    var askCoach by remember { mutableStateOf(false) }
     var showPeriod by rememberSaveable { mutableStateOf(false) }
     var showAllNotes by rememberSaveable { mutableStateOf(false) }
     var showNotesList by rememberSaveable { mutableStateOf(false) }
@@ -191,6 +197,13 @@ fun TrackScreen(
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(text = { Text("Mes pistes") }, onClick = { menuOpen = false; actions.onOpenSessions() })
                         if (state.recording == null && !state.demo) {
+                            if (state.coaching == null) {
+                                DropdownMenuItem(
+                                    text = { Text("Coacher une recherche") },
+                                    onClick = { menuOpen = false; askCoach = true },
+                                    modifier = Modifier.testTag("menu-coach"),
+                                )
+                            }
                             DropdownMenuItem(text = { Text("Importer un fichier GPX") }, onClick = { menuOpen = false; actions.onImportGpx() })
                             DropdownMenuItem(
                                 text = { Text("Télécharger cette zone") },
@@ -217,6 +230,13 @@ fun TrackScreen(
             }
             UpdateBanner(update, recording = state.recording != null, actions = updateActions)
             when {
+                state.coaching != null -> {
+                    CoachBanner(state, actions.onFinishCoaching)
+                    QuickNotesBar(
+                        state.quickNotes, state.coachNotes, state.coaching.startedAt,
+                        onAdd = { actions.onAddNote(it, null) }, onOther = { showAllNotes = true }, onUndo = actions.onUndoNote,
+                    )
+                }
                 state.recording != null -> {
                     RecordingBanner(state) {
                         // Issue de la recherche demandée, sauf si elle a déjà été notée.
@@ -309,13 +329,13 @@ fun TrackScreen(
             TrackMap(
                 if (corridorMeters != null) listOf(state.recordingTrack).filter { it.isNotEmpty() } else state.segments,
                 Modifier.fillMaxSize(), trail = if (laying) state.recordingTrack else state.trailLine,
-                notes = state.notes + state.trailNotes + layingNotes, follow = laying || corridorMeters != null,
+                notes = state.notes + state.trailNotes + layingNotes, follow = laying || corridorMeters != null || state.coachLive != null,
                 corridorMeters = corridorMeters,
                 onNoteClick = { note -> if (state.trailNotes.any { it.id == note.id }) trailNoteId = note.id else editedNoteId = note.id },
                 onVisibleArea = { visibleArea = it },
             )
             state.offlineDownload?.let { OfflineProgress(it, actions.onCancelDownload, Modifier.align(Alignment.TopStart).padding(8.dp)) }
-            val idle = !state.demo && state.recording == null && state.openedSession == null && state.openedTrail == null && state.segments.isEmpty()
+            val idle = !state.demo && state.recording == null && state.coaching == null && state.openedSession == null && state.openedTrail == null && state.segments.isEmpty()
             if (state.tractive == null && state.dogs.isEmpty() && idle && !touring) Welcome(actions, Modifier.align(Alignment.Center))
             state.message?.let { msg ->
                 Surface(
@@ -337,6 +357,17 @@ fun TrackScreen(
     }
     if (askOutcome) {
         OutcomeDialog(onFinish = { askOutcome = false; actions.onStopRecording(it) }, onDismiss = { askOutcome = false })
+    }
+    if (askCoach) {
+        CoachStartDialog(
+            teams = state.cloud.teams.takeIf { state.cloud.enabled }.orEmpty(),
+            dogs = state.dogs,
+            liveSearches = state.liveSearches,
+            liveFailed = state.liveSearchesFailed,
+            onLoadLive = actions.onLoadLiveSearches,
+            onStart = { team, dog, dogId, live -> askCoach = false; actions.onStartCoaching(team, dog, dogId, live) },
+            onDismiss = { askCoach = false },
+        )
     }
     if (linkTrail && state.openedSession != null) {
         TrailLinkDialog(
@@ -456,6 +487,8 @@ private fun RecordingBanner(state: UiState, onStop: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 recording.corridorMeters?.let { CorridorBanner(it, state.corridor) }
+                // Recherche d'équipe : suivie en direct, notes des coachs reçues pendant la recherche.
+                if (recording.spaceId != null) LiveCoachLine(state.liveOnline, state.liveCoachNotes)
                 // Dangers et points d'attention signalés par le traceur : annoncés, sans montrer le tracé.
                 trail?.warnings?.takeIf { it.isNotEmpty() }?.let { TrailWarnings(it, trail.startedAt) }
             }

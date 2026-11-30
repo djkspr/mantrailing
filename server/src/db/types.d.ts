@@ -51,4 +51,35 @@ export interface DB {
     name: string
     value: number
   }
+
+  /** Recherche suivie en direct par l'équipe (mode coach) ; effacée 2 jours après sa dernière mise à jour. */
+  live_searches: {
+    space: string
+    search_id: string
+    user_id: number
+    dog_name: string
+    handler_name: string
+    started_at: number
+    trail_id: string | null
+    ended: number | boolean
+    updated_at: Date
+  }
+
+  live_points: {
+    space: string
+    search_id: string
+    t: number
+    lat: number
+    lon: number
+  }
+
+  live_notes: {
+    seq: number
+    space: string
+    search_id: string
+    note_id: string
+    author: string
+    json: string
+    created_at: Date
+  }
 }

@@ -42,6 +42,8 @@ import app.mantrailing.sync.Team
 import app.mantrailing.sync.InviteCodes
 
 data class CloudActions(
+    /** Recherches d'équipe suivies en direct par les autres membres (mode coach). */
+    val onLiveSharing: (Boolean) -> Unit = {},
     val onSignIn: () -> Unit = {},
     val onSignOut: () -> Unit = {},
     val onDelete: () -> Unit = {},
@@ -133,7 +135,7 @@ private fun KeepDaysChoice(keepDays: Int?, onChange: (Int?) -> Unit) {
 
 /** Équipes : famille, club, binôme… Chacune ne voit que ce qui a été fait en son nom. */
 @Composable
-fun TeamsSetting(cloud: CloudState, actions: CloudActions) {
+fun TeamsSetting(cloud: CloudState, actions: CloudActions, liveSharing: Boolean = true) {
     var creating by rememberSaveable { mutableStateOf(false) }
     var joining by rememberSaveable { mutableStateOf(false) }
     var leaving by remember { mutableStateOf<Team?>(null) }
@@ -153,6 +155,19 @@ fun TeamsSetting(cloud: CloudState, actions: CloudActions) {
                         TextButton(onClick = { leaving = team }, enabled = !cloud.busy) { Text("Quitter") }
                     }
                 }
+            }
+        }
+        if (cloud.teams.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Recherches suivies en direct", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Pendant une recherche faite pour une équipe, ses membres voient la trace du chien et vous envoient " +
+                            "leurs notes (mode coach). La trace en direct est effacée du serveur après 2 jours.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Switch(checked = liveSharing, onCheckedChange = actions.onLiveSharing, modifier = Modifier.testTag("live-sharing"))
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
