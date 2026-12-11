@@ -82,7 +82,7 @@ Configuration locale : `server/.env.local` (non versionné, voir `.env.example`)
 6. **Secrets du serveur** — posés à la main, **hors du site et du dossier de l'application** (comme pour l'API de la
    brasserie, mais dans un dossier à part) : cPanel › Gestionnaire de fichiers, « Afficher les fichiers cachés »,
    `/home/gepi9588/.config/mantrailing/.env` à partir de `server/.env.example` (mot de passe de la base, et la ligne
-   `DEPLOY_SECRET=…` donnée par `set-deploy-env.ps1`), Permissions **600**. Le compte FTP de déploiement n'y a pas
+   `DEPLOY_SECRET=…` donnée par `set-deploy-env.ps1`, et `GITHUB_TOKEN` pour les signalements), Permissions **600**. Le compte FTP de déploiement n'y a pas
    accès, et `deploy.ps1` n'envoie jamais de `.env`.
 7. **WinSCP** — le paquet « WinSCP .NET assembly » (pas l'installateur) extrait dans `tools/winscp-automation` à la
    racine de ce dépôt (non versionné ; déjà en place sur ce poste).

@@ -7,6 +7,7 @@ const path = require('node:path');
 const { envFile, dbConfigFromEnv } = require('./config');
 const { OAuth2Client } = require('google-auth-library');
 const { createApp } = require('./app');
+const { createGithubIssues } = require('./github');
 const { createDatabase } = require('./db');
 const { runMigrationsAndSeeds } = require('../migrate');
 
@@ -35,10 +36,17 @@ try {
   // Pas de version.json en local : écrit par deploy.ps1 au moment de l'envoi.
 }
 
+// Signalements depuis l'appli → tickets GitHub ; sans GITHUB_TOKEN, POST /feedback répond « indisponible ».
+const github = process.env.GITHUB_TOKEN
+  ? createGithubIssues({ token: process.env.GITHUB_TOKEN, repo: process.env.GITHUB_REPO || 'djkspr/mantrailing' })
+  : null;
+if (!github) console.warn('GITHUB_TOKEN absent : « Signaler un problème » indisponible.');
+
 const app = createApp({
   db,
   verifyGoogleToken,
   version,
+  github,
   deploy: {
     appRoot: path.join(__dirname, '..'),
     secret: process.env.DEPLOY_SECRET,

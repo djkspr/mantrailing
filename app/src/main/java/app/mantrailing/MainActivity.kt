@@ -1,5 +1,6 @@
 package app.mantrailing
 
+import app.mantrailing.feedback.Feedback
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -300,6 +301,7 @@ private fun App(
                 SettingsActions(
                     onBack = { screen = Screen.HOME },
                     onReplayTour = { vm.replayTour(); screen = Screen.HOME },
+                    onSendFeedback = { draft -> Feedback.send(context.applicationContext, draft) },
                     onLogin = vm::login,
                     onSyncDogs = vm::syncTractiveDogs,
                     onAddDog = vm::addDog,

@@ -22,9 +22,20 @@ async function verifyGoogleToken(idToken) {
 let server;
 let base;
 
+// Faux GitHub : tickets reçus, et panne simulée à la demande.
+const issues = [];
+let githubDown = false;
+const github = {
+  async createIssue(issue) {
+    if (githubDown) throw new Error('GitHub 500');
+    issues.push(issue);
+    return { number: issues.length, html_url: `https://github.com/exemple/mantrailing/issues/${issues.length}` };
+  },
+};
+
 before(async () => {
   ({ db, knex } = await freshDatabase());
-  const app = createApp({ db, verifyGoogleToken, version: { commit: 'test' }, rateLimits: false });
+  const app = createApp({ db, verifyGoogleToken, version: { commit: 'test' }, rateLimits: false, github });
   await new Promise((resolve) => {
     server = app.listen(0, resolve);
   });
@@ -38,7 +49,9 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  for (const table of ['live_notes', 'live_points', 'live_searches', 'items', 'invites', 'team_members', 'teams', 'sessions', 'users']) {
+  issues.length = 0;
+  githubDown = false;
+  for (const table of ['feedback_screenshots', 'live_notes', 'live_points', 'live_searches', 'items', 'invites', 'team_members', 'teams', 'sessions', 'users']) {
     await pool.query(`DELETE FROM ${table}`);
   }
 });
@@ -344,4 +357,79 @@ test('éléments « COACH » (notes du coach) synchronisés comme les autres', a
 test('version et routes inconnues', async () => {
   assert.equal((await call('GET', '/version')).body.commit, 'test');
   assert.equal((await call('GET', '/nimporte-quoi')).status, 404);
+});
+
+// ---------- Signaler un problème ----------
+
+const report = (extra = {}) => ({
+  category: 'bug',
+  title: 'La carte reste grise',
+  description: 'Après une recherche, la carte ne s’affiche plus.\nIl faut relancer l’appli.',
+  app: { version: '1.0.69 (69)', android: '15 (API 35)', device: 'Google Pixel 8' },
+  ...extra,
+});
+// Plus petit JPEG reconnu : signature FF D8 FF suivie de quelques octets.
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 0xff, 0xd9]);
+
+test('signalement sans compte : ticket GitHub avec la version de l’appli, rien qui identifie la personne', async () => {
+  const res = await call('POST', '/feedback', { body: report({ category: 'suggestion', title: '  Mode nuit  ' }) });
+  assert.equal(res.status, 201);
+  assert.deepEqual(res.body, { number: 1, url: 'https://github.com/exemple/mantrailing/issues/1' });
+  assert.equal(issues.length, 1);
+  const [issue] = issues;
+  assert.equal(issue.title, '[Suggestion] Mode nuit');
+  assert.deepEqual(issue.labels, ['enhancement', 'signalement-appli']);
+  assert.match(issue.body, /^Après une recherche/);
+  assert.match(issue.body, /\*\*Appli :\*\* 1\.0\.69 \(69\) · \*\*Android :\*\* 15 \(API 35\) · \*\*Téléphone :\*\* Google Pixel 8/);
+  assert.doesNotMatch(issue.body, /capture/);
+});
+
+test('signalement avec capture : image gardée et servie à une adresse impossible à deviner', async () => {
+  const res = await call('POST', '/feedback', { body: report({ screenshot: jpeg.toString('base64') }) });
+  assert.equal(res.status, 201);
+  assert.deepEqual(issues[0].labels, ['bug', 'signalement-appli']);
+  const url = /!\[capture d’écran\]\((http[^)]+)\)/.exec(issues[0].body)?.[1];
+  assert.ok(url, issues[0].body);
+  const id = url.split('/').pop();
+  assert.match(id, /^[0-9a-f]{32}$/);
+  const image = await fetch(`${base}/feedback/screenshots/${id}`);
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), jpeg);
+  assert.equal((await fetch(`${base}/feedback/screenshots/${'0'.repeat(32)}`)).status, 404);
+  assert.equal((await fetch(`${base}/feedback/screenshots/../me`)).status, 404);
+});
+
+test('signalement refusé : champs manquants, capture qui n’est pas une image, GitHub en panne', async () => {
+  assert.equal((await call('POST', '/feedback', { body: report({ title: 'ab' }) })).status, 400);
+  assert.equal((await call('POST', '/feedback', { body: report({ category: 'autre' }) })).status, 400);
+  assert.equal((await call('POST', '/feedback', { body: { ...report(), app: undefined } })).status, 400);
+  const notImage = await call('POST', '/feedback', { body: report({ screenshot: Buffer.from('<script>alert(1)</script>').toString('base64') }) });
+  assert.equal(notImage.status, 400);
+  assert.match(notImage.body.error, /Capture/);
+  assert.equal(issues.length, 0);
+
+  githubDown = true;
+  const down = await call('POST', '/feedback', { body: report({ screenshot: jpeg.toString('base64') }) });
+  assert.equal(down.status, 502);
+  assert.match(down.body.error, /réessaie/);
+  const [rows] = await pool.query('SELECT COUNT(*) AS n FROM feedback_screenshots');
+  assert.equal(Number(rows[0].n), 0, 'capture d’un signalement non envoyé effacée');
+});
+
+test('signalement sans GitHub configuré : indisponible', async () => {
+  const app = createApp({ db, verifyGoogleToken, rateLimits: false });
+  const other = await new Promise((resolve) => {
+    const s = app.listen(0, () => resolve(s));
+  });
+  try {
+    const res = await fetch(`http://127.0.0.1:${other.address().port}/feedback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(report()),
+    });
+    assert.equal(res.status, 503);
+  } finally {
+    other.close();
+  }
 });

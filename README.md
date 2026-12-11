@@ -22,7 +22,10 @@ Fonctionnalités (détail pour l'utilisateur : écran « Aide » de l'appli, `ui
 - **import GPX** (Garmin…, ou fichier ouvert directement avec l'appli), **export** rapport PDF et fichier GPX ;
 - plusieurs chiens, **sauvegarde en ligne** facultative et **équipes** (API `server/`, voir plus bas) : piste posée sur le
   téléphone du traceur annoncée aux autres membres par notification, piste associée après coup à une recherche ;
-- tour guidé au premier lancement, aide intégrée, séance de démonstration, mises à jour proposées à l'ouverture.
+- tour guidé au premier lancement, aide intégrée, séance de démonstration, mises à jour proposées à l'ouverture ;
+- **signaler un problème** (Paramètres) : bug ou idée, avec capture d'écran facultative, envoyé sans compte à
+  `POST /feedback` de l'API qui en fait un ticket GitHub (public) de ce dépôt. Côté serveur : `GITHUB_TOKEN` dans le
+  `.env` (jeton à accès fin limité à ce dépôt, droit « Issues : lecture et écriture ») ; sans lui, « indisponible ».
 
 ### Construire et tester
 

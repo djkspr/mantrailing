@@ -52,6 +52,8 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.ui.semantics.Role
 import app.mantrailing.BuildConfig
 import app.mantrailing.UiState
+import app.mantrailing.feedback.FeedbackDraft
+import app.mantrailing.feedback.FeedbackOutcome
 import app.mantrailing.offline.OfflineZone
 import app.mantrailing.offline.offlineSummary
 import app.mantrailing.session.NoteType
@@ -87,6 +89,8 @@ data class SettingsActions(
     val onReplayTour: () -> Unit = {},
     /** Supprime une zone de carte téléchargée. */
     val onDeleteOfflineZone: (OfflineZone) -> Unit = {},
+    /** Envoie un signalement (bug ou idée) à l'équipe de l'appli. */
+    val onSendFeedback: suspend (FeedbackDraft) -> FeedbackOutcome = { FeedbackOutcome.Failed("Signalement indisponible.") },
 )
 
 /** Rubriques des paramètres : chacune a sa page, le menu les résume en une ligne. */
@@ -97,6 +101,7 @@ enum class SettingsPage(val title: String, val tag: String) {
     TEAMS("Équipes", "teams"),
     NOTES("Notes rapides", "notes"),
     OFFLINE("Cartes hors ligne", "offline"),
+    FEEDBACK("Signaler un problème", "feedback"),
     ABOUT("À propos", "about"),
 }
 
@@ -125,6 +130,7 @@ fun settingsSummary(page: SettingsPage, state: UiState, now: Long): String = whe
     }
     SettingsPage.OFFLINE -> state.offlineDownload?.let { "Téléchargement en cours · ${it.percent} %" } ?: offlineSummary(state.offlineZones)
     SettingsPage.NOTES -> "${state.quickNotes.size} bouton${if (state.quickNotes.size > 1) "s" else ""} pendant la recherche"
+    SettingsPage.FEEDBACK -> "Un bug, une idée : écrivez à l'équipe de l'appli"
     SettingsPage.ABOUT -> "Confidentialité, version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
 }
 
@@ -201,6 +207,7 @@ private fun SettingsPageContent(
             }
             SettingsPage.NOTES -> QuickNotesSetting(state.quickNotes, actions.onQuickNotes)
             SettingsPage.OFFLINE -> OfflineMapsSetting(state.offlineZones, state.offlineDownload, actions.onDeleteOfflineZone)
+            SettingsPage.FEEDBACK -> FeedbackSetting(actions.onSendFeedback)
             SettingsPage.ABOUT -> AboutSetting(actions.onReplayTour, update, updateActions)
         }
     }

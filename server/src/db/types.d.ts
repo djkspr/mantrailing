@@ -82,4 +82,11 @@ export interface DB {
     json: string
     created_at: Date
   }
+
+  feedback_screenshots: {
+    id: string
+    mime: string
+    data: Buffer
+    created_at: Date
+  }
 }

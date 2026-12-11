@@ -167,6 +167,13 @@ val HELP_SECTIONS = listOf(
             "Pour vérifier vous-même : Paramètres › À propos › « Rechercher une mise à jour ».",
         ),
     ),
+    HelpSection(
+        "feedback", "Signaler un problème",
+        listOf(
+            "Un bug, une idée ? Paramètres › Signaler un problème : choisissez « Un problème » ou « Une idée », donnez un titre et décrivez ce qui s'est passé. Pas besoin de compte.",
+            "Le message devient un ticket public sur GitHub, avec la version de l'appli, celle d'Android et le modèle du téléphone. N'y mettez ni nom, ni adresse, ni lieu d'entraînement ; une capture d'écran jointe est visible par tous.",
+        ),
+    ),
 )
 
 /** Écran « Aide » : rubriques dépliables, tour guidé à revoir, politique de confidentialité. */

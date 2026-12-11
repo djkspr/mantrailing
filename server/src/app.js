@@ -53,6 +53,43 @@ const livePointsSchema = z.object({
 });
 const liveNoteSchema = z.object({ id: liveIdSchema, json: z.string().min(2).max(4000) });
 
+/** Capture d'écran : 2 Mo au plus une fois décodée (l'appli l'envoie réduite, en JPEG). */
+const MAX_SCREENSHOT_BYTES = 2_000_000;
+const feedbackSchema = z.object({
+  category: z.enum(['bug', 'suggestion']),
+  title: z.string().trim().min(3).max(120),
+  description: z.string().trim().min(1).max(5000),
+  app: z.object({
+    version: z.string().max(40),
+    android: z.string().max(40),
+    device: z.string().max(80),
+  }),
+  screenshot: z.string().max(Math.ceil((MAX_SCREENSHOT_BYTES * 4) / 3) + 4).nullable().optional(),
+});
+
+/** Image en base64 → octets et type, si c'est bien un JPEG ou un PNG (null sinon). */
+function decodeImage(base64) {
+  const data = Buffer.from(base64, 'base64');
+  if (data.length < 8 || data.length > MAX_SCREENSHOT_BYTES) return null;
+  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return { mime: 'image/jpeg', data };
+  if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { mime: 'image/png', data };
+  return null;
+}
+
+/** Corps du ticket : texte de la personne, puis la version de l'appli et le téléphone. */
+function feedbackBody(report, screenshotUrl) {
+  const oneLine = (value) => value.replace(/[\r\n|]+/g, ' ').trim();
+  const lines = [
+    report.description,
+    '',
+    '---',
+    `**Appli :** ${oneLine(report.app.version)} · **Android :** ${oneLine(report.app.android)} · **Téléphone :** ${oneLine(report.app.device)}`,
+    '_Envoyé depuis l’appli (Paramètres › Signaler un problème)._',
+  ];
+  if (screenshotUrl) lines.push('', `![capture d’écran](${screenshotUrl})`);
+  return lines.join('\n');
+}
+
 /**
  * API de la sauvegarde en ligne de Mantrailing.
  * - Connexion : le téléphone envoie le jeton Google de l'utilisateur, l'API rend son propre jeton.
@@ -63,8 +100,10 @@ const liveNoteSchema = z.object({ id: liveIdSchema, json: z.string().min(2).max(
  * @param {import('kysely').Kysely<import('./db/types').DB>} deps.db requêtes (Kysely, comme l'API de la brasserie)
  * @param {(idToken: string) => Promise<{sub: string, email?: string, name?: string}>} deps.verifyGoogleToken
  * @param {object} [deps.version] commit déployé, renvoyé par GET /version
+ * @param {{createIssue: (issue: {title: string, body: string, labels: string[]}) => Promise<{number: number, html_url: string}>}|null} [deps.github]
+ *   tickets des signalements (src/github.js) ; null : « Signaler un problème » indisponible
  */
-function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, deploy = null }) {
+function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, deploy = null, github = null }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1); // Passenger / proxy o2switch : vraie adresse du client pour les limites.
@@ -74,6 +113,10 @@ function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, dep
   }
   const authLimiter = rateLimits
     ? rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false })
+    : (_req, _res, next) => next();
+  // Signalements : quelques-uns par heure et par adresse suffisent, chacun ouvre un ticket public.
+  const feedbackLimiter = rateLimits
+    ? rateLimit({ windowMs: 3_600_000, limit: 5, standardHeaders: 'draft-8', legacyHeaders: false })
     : (_req, _res, next) => next();
 
   const wrap = (handler) => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
@@ -477,6 +520,53 @@ function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, dep
       await query.execute();
     }
   }
+
+  // ---------- Signaler un problème ----------
+  // Ouvert à tous (sans compte) : le signalement devient un ticket GitHub du dépôt de l'appli, public. On n'y met
+  // donc rien qui identifie la personne (ni compte, ni email, ni adresse IP) : seulement son texte, la version de
+  // l'appli et le modèle du téléphone, et la capture d'écran si elle en joint une.
+
+  app.post(
+    '/feedback',
+    feedbackLimiter,
+    wrap(async (req, res) => {
+      if (!github) throw new HttpError(503, 'Signalement indisponible pour le moment, réessaie plus tard.');
+      const report = feedbackSchema.parse(req.body);
+      let screenshotUrl = null;
+      if (report.screenshot) {
+        const image = decodeImage(report.screenshot);
+        if (!image) throw new HttpError(400, 'Capture d’écran illisible (JPEG ou PNG attendu).');
+        const id = crypto.randomBytes(16).toString('hex');
+        await db.insertInto('feedback_screenshots').values({ id, mime: image.mime, data: image.data }).execute();
+        screenshotUrl = `${req.protocol}://${req.get('host')}/feedback/screenshots/${id}`;
+      }
+      let issue;
+      try {
+        issue = await github.createIssue({
+          title: `[${report.category === 'bug' ? 'Bug' : 'Suggestion'}] ${report.title}`,
+          body: feedbackBody(report, screenshotUrl),
+          labels: [report.category === 'bug' ? 'bug' : 'enhancement', 'signalement-appli'],
+        });
+      } catch (err) {
+        // Pas de ticket : la capture ne sert à rien, elle n'est pas gardée.
+        if (screenshotUrl) await db.deleteFrom('feedback_screenshots').where('id', '=', screenshotUrl.split('/').pop()).execute();
+        console.error('Signalement non envoyé :', err.message);
+        throw new HttpError(502, 'Envoi du signalement impossible pour le moment, réessaie plus tard.');
+      }
+      res.status(201).json({ number: issue.number, url: issue.html_url });
+    })
+  );
+
+  app.get(
+    '/feedback/screenshots/:id',
+    wrap(async (req, res) => {
+      const id = z.string().regex(/^[0-9a-f]{32}$/).safeParse(req.params.id);
+      if (!id.success) throw new HttpError(404, 'Introuvable.');
+      const row = await db.selectFrom('feedback_screenshots').select(['mime', 'data']).where('id', '=', id.data).executeTakeFirst();
+      if (!row) throw new HttpError(404, 'Introuvable.');
+      res.set('Content-Type', row.mime).set('Cache-Control', 'public, max-age=31536000, immutable').send(row.data);
+    })
+  );
 
   // ---------- Erreurs ----------
 
