@@ -5,6 +5,7 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 const { sql } = require('kysely');
 const { z } = require('zod');
+const { formatIssue, decodeImage } = require('@djkspr/github-feedback');
 const { createDeployRouter } = require('./deploy');
 
 /** Limites : un élément (une recherche avec sa trace) dépasse rarement quelques centaines de Ko. */
@@ -67,27 +68,21 @@ const feedbackSchema = z.object({
   screenshot: z.string().max(Math.ceil((MAX_SCREENSHOT_BYTES * 4) / 3) + 4).nullable().optional(),
 });
 
-/** Image en base64 → octets et type, si c'est bien un JPEG ou un PNG (null sinon). */
-function decodeImage(base64) {
-  const data = Buffer.from(base64, 'base64');
-  if (data.length < 8 || data.length > MAX_SCREENSHOT_BYTES) return null;
-  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return { mime: 'image/jpeg', data };
-  if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { mime: 'image/png', data };
-  return null;
-}
-
-/** Corps du ticket : texte de la personne, puis la version de l'appli et le téléphone. */
-function feedbackBody(report, screenshotUrl) {
-  const oneLine = (value) => value.replace(/[\r\n|]+/g, ' ').trim();
-  const lines = [
-    report.description,
-    '',
-    '---',
-    `**Appli :** ${oneLine(report.app.version)} · **Android :** ${oneLine(report.app.android)} · **Téléphone :** ${oneLine(report.app.device)}`,
-    '_Envoyé depuis l’appli (Paramètres › Signaler un problème)._',
-  ];
-  if (screenshotUrl) lines.push('', `![capture d’écran](${screenshotUrl})`);
-  return lines.join('\n');
+/** Ticket GitHub du signalement (mise en forme commune : bibliothèque github-feedback). */
+function feedbackIssue(report, screenshotUrl) {
+  return formatIssue({
+    category: report.category,
+    title: report.title,
+    description: report.description,
+    meta: {
+      Appli: report.app.version,
+      Android: report.app.android,
+      Téléphone: report.app.device,
+      'Envoyé depuis': 'l’appli (Paramètres › Signaler un problème)',
+    },
+    screenshotUrl,
+    labels: ['signalement-appli'],
+  });
 }
 
 /**
@@ -101,7 +96,7 @@ function feedbackBody(report, screenshotUrl) {
  * @param {(idToken: string) => Promise<{sub: string, email?: string, name?: string}>} deps.verifyGoogleToken
  * @param {object} [deps.version] commit déployé, renvoyé par GET /version
  * @param {{createIssue: (issue: {title: string, body: string, labels: string[]}) => Promise<{number: number, html_url: string}>}|null} [deps.github]
- *   tickets des signalements (src/github.js) ; null : « Signaler un problème » indisponible
+ *   tickets des signalements (createGithubIssues de github-feedback) ; null : « Signaler un problème » indisponible
  */
 function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, deploy = null, github = null }) {
   const app = express();
@@ -534,7 +529,7 @@ function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, dep
       const report = feedbackSchema.parse(req.body);
       let screenshotUrl = null;
       if (report.screenshot) {
-        const image = decodeImage(report.screenshot);
+        const image = decodeImage(report.screenshot, { maxBytes: MAX_SCREENSHOT_BYTES, types: ['image/jpeg', 'image/png'] });
         if (!image) throw new HttpError(400, 'Capture d’écran illisible (JPEG ou PNG attendu).');
         const id = crypto.randomBytes(16).toString('hex');
         await db.insertInto('feedback_screenshots').values({ id, mime: image.mime, data: image.data }).execute();
@@ -542,11 +537,7 @@ function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, dep
       }
       let issue;
       try {
-        issue = await github.createIssue({
-          title: `[${report.category === 'bug' ? 'Bug' : 'Suggestion'}] ${report.title}`,
-          body: feedbackBody(report, screenshotUrl),
-          labels: [report.category === 'bug' ? 'bug' : 'enhancement', 'signalement-appli'],
-        });
+        issue = await github.createIssue(feedbackIssue(report, screenshotUrl));
       } catch (err) {
         // Pas de ticket : la capture ne sert à rien, elle n'est pas gardée.
         if (screenshotUrl) await db.deleteFrom('feedback_screenshots').where('id', '=', screenshotUrl.split('/').pop()).execute();

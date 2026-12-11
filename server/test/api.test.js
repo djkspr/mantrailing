@@ -378,17 +378,18 @@ test('signalement sans compte : ticket GitHub avec la version de l’appli, rien
   assert.equal(issues.length, 1);
   const [issue] = issues;
   assert.equal(issue.title, '[Suggestion] Mode nuit');
-  assert.deepEqual(issue.labels, ['enhancement', 'signalement-appli']);
-  assert.match(issue.body, /^Après une recherche/);
-  assert.match(issue.body, /\*\*Appli :\*\* 1\.0\.69 \(69\) · \*\*Android :\*\* 15 \(API 35\) · \*\*Téléphone :\*\* Google Pixel 8/);
+  assert.deepEqual(issue.labels, ['signalement-appli', 'enhancement']);
+  assert.match(issue.body, /^\*\*Appli :\*\* 1\.0\.69 \(69\)\n\*\*Android :\*\* 15 \(API 35\)\n\*\*Téléphone :\*\* Google Pixel 8\n/);
+  assert.match(issue.body, /\n\nAprès une recherche, la carte ne s’affiche plus\.\nIl faut relancer l’appli\.$/);
+  assert.doesNotMatch(issue.body, /Signalé par|@/, 'rien qui identifie la personne');
   assert.doesNotMatch(issue.body, /capture/);
 });
 
 test('signalement avec capture : image gardée et servie à une adresse impossible à deviner', async () => {
   const res = await call('POST', '/feedback', { body: report({ screenshot: jpeg.toString('base64') }) });
   assert.equal(res.status, 201);
-  assert.deepEqual(issues[0].labels, ['bug', 'signalement-appli']);
-  const url = /!\[capture d’écran\]\((http[^)]+)\)/.exec(issues[0].body)?.[1];
+  assert.deepEqual(issues[0].labels, ['signalement-appli', 'bug']);
+  const url = /!\[capture d'écran\]\((http[^)]+)\)/.exec(issues[0].body)?.[1];
   assert.ok(url, issues[0].body);
   const id = url.split('/').pop();
   assert.match(id, /^[0-9a-f]{32}$/);

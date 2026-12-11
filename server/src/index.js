@@ -7,7 +7,7 @@ const path = require('node:path');
 const { envFile, dbConfigFromEnv } = require('./config');
 const { OAuth2Client } = require('google-auth-library');
 const { createApp } = require('./app');
-const { createGithubIssues } = require('./github');
+const { createGithubIssues } = require('@djkspr/github-feedback');
 const { createDatabase } = require('./db');
 const { runMigrationsAndSeeds } = require('../migrate');
 
@@ -38,7 +38,11 @@ try {
 
 // Signalements depuis l'appli → tickets GitHub ; sans GITHUB_TOKEN, POST /feedback répond « indisponible ».
 const github = process.env.GITHUB_TOKEN
-  ? createGithubIssues({ token: process.env.GITHUB_TOKEN, repo: process.env.GITHUB_REPO || 'djkspr/mantrailing' })
+  ? createGithubIssues({
+      token: process.env.GITHUB_TOKEN,
+      repo: process.env.GITHUB_REPO || 'djkspr/mantrailing',
+      userAgent: 'mantrailing-api',
+    })
   : null;
 if (!github) console.warn('GITHUB_TOKEN absent : « Signaler un problème » indisponible.');
 
