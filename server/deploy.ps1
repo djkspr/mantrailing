@@ -179,6 +179,11 @@ function Open-Ftp {
 # Envoi de l'API ; src/version.json (commit et date d'envoi) permet de vérifier ce qui tourne réellement.
 function Send-Api {
     Start-Step "Envoi de l'API vers o2switch ($($env:MANTRAILING_FTP_HOST)$RemotePath)"
+    # Réveil de l'API avant l'envoi : endormie par Passenger, elle redémarrerait au premier appel sur les nouveaux
+    # fichiers sans leurs nouvelles dépendances (« Web application could not be started »), au lieu de les installer
+    # elle-même à l'étape suivante.
+    try { Invoke-RestMethod -Uri "$ApiUrl/version" -TimeoutSec 30 | Out-Null }
+    catch { Write-Host "⚠ L'API ne répond pas avant l'envoi ($($_.Exception.Message))." -ForegroundColor Yellow }
     $serverDir = Join-Path $sourceRoot 'server'
     $commit = (git -C $sourceRoot rev-parse --short HEAD).Trim()
     if ($Version -eq 'actuel' -and (git -C $sourceRoot status --porcelain -- server)) { $commit += '-modifié' }
