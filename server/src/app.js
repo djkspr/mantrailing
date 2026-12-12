@@ -5,7 +5,7 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 const { sql } = require('kysely');
 const { z } = require('zod');
-const { formatIssue, decodeImage } = require('@djkspr/github-feedback');
+const { formatIssue, decodeImage, feedbackRateLimit } = require('@djkspr/github-feedback');
 const { createDeployRouter } = require('./deploy');
 
 /** Limites : un élément (une recherche avec sa trace) dépasse rarement quelques centaines de Ko. */
@@ -109,10 +109,15 @@ function createApp({ db, verifyGoogleToken, version = {}, rateLimits = true, dep
   const authLimiter = rateLimits
     ? rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false })
     : (_req, _res, next) => next();
-  // Signalements : quelques-uns par heure et par adresse suffisent, chacun ouvre un ticket public.
-  const feedbackLimiter = rateLimits
-    ? rateLimit({ windowMs: 3_600_000, limit: 5, standardHeaders: 'draft-8', legacyHeaders: false })
-    : (_req, _res, next) => next();
+  // Signalements : quelques-uns par heure et par adresse suffisent, chacun ouvre un ticket public. Sans compte :
+  // comptés par adresse IP. Un envoi refusé (formulaire incomplet, GitHub en panne) est rendu à la personne.
+  const feedbackLimiter = feedbackRateLimit({
+    limit: 5,
+    windowMs: 3_600_000,
+    countFailed: false,
+    skip: () => !rateLimits,
+    message: 'Trop de signalements envoyés depuis ce téléphone, réessaie dans une heure.',
+  });
 
   const wrap = (handler) => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
   const startedAt = new Date().toISOString();

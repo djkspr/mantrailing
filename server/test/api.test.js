@@ -434,3 +434,27 @@ test('signalement sans GitHub configuré : indisponible', async () => {
     other.close();
   }
 });
+
+test('signalements limités : 5 par heure et par adresse, les envois refusés par l’API ne comptent pas', async () => {
+  const app = createApp({ db, verifyGoogleToken, rateLimits: true, github });
+  const other = await new Promise((resolve) => {
+    const s = app.listen(0, () => resolve(s));
+  });
+  const send = (body) =>
+    fetch(`http://127.0.0.1:${other.address().port}/feedback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  try {
+    assert.equal((await send(report({ title: 'ab' }))).status, 400, 'formulaire incomplet : rendu');
+    for (let i = 1; i <= 5; i++) assert.equal((await send(report())).status, 201, `envoi ${i}`);
+    const refused = await send(report());
+    assert.equal(refused.status, 429);
+    assert.equal(refused.headers.get('retry-after'), '3600');
+    assert.match((await refused.json()).error, /Trop de signalements/);
+    assert.equal(issues.length, 5, 'pas de ticket au-delà de la limite');
+  } finally {
+    other.close();
+  }
+});
