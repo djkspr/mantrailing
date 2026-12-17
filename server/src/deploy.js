@@ -18,6 +18,8 @@ const { spawn } = require('node:child_process');
 const express = require('express');
 
 const TIMEOUT_MS = 10 * 60_000;
+// Démarrage de ce processus : une installation « en cours » lancée avant lui a été coupée par un redémarrage.
+const PROCESS_STARTED_AT = Date.now() - process.uptime() * 1000;
 
 function secretMatches(given, expected) {
   if (typeof given !== 'string' || !expected) return false;
@@ -88,8 +90,38 @@ function createDeployRouter({
     next();
   });
 
-  router.post('/npm-install', (req, res) => {
+  // « Run NPM Install » de CloudLinux (cloudlinux-selector) redémarre l'appli : le processus qui attendait la fin de
+  // l'installation disparaît et l'état resterait « running » (deploy.ps1 abandonnait alors au bout de 10 minutes).
+  // Le nouveau processus conclut d'après ce qui est installé : chaque dépendance de package.json présente, dans la
+  // version de package-lock.json = réussi.
+  const settleInterrupted = () => {
     const current = readJson(statusFile);
+    if (current?.state !== 'running' || current.pid === process.pid) return current;
+    if (new Date(current.startedAt).getTime() >= PROCESS_STARTED_AT) return current;
+    const deps = Object.keys(readJson(path.join(appRoot, 'package.json'))?.dependencies ?? {});
+    const locked = readJson(path.join(appRoot, 'package-lock.json'))?.packages ?? {};
+    const wrong = deps.filter((name) => {
+      const installed = readJson(path.join(appRoot, 'node_modules', name, 'package.json'));
+      const expected = locked[`node_modules/${name}`]?.version;
+      return !installed || (expected && installed.version !== expected);
+    });
+    const ok = wrong.length === 0 && current.lockHash === lockHash();
+    if (ok) fs.writeFileSync(installedHash, current.lockHash);
+    const settled = {
+      ...current,
+      state: ok ? 'done' : 'failed',
+      finishedAt: new Date(PROCESS_STARTED_AT).toISOString(),
+      exitCode: ok ? 0 : null,
+      error: ok ? null : `installation coupée par un redémarrage de l'appli${wrong.length ? ` ; absent ou pas à la bonne version : ${wrong.join(', ')}` : ''}`,
+      output: ok ? 'Installation coupée par le redémarrage de l’appli ; toutes les dépendances sont à la bonne version.' : '',
+    };
+    writeStatus(settled);
+    console.log(`Déploiement : npm install coupé par un redémarrage, ${ok ? 'dépendances à jour' : `à refaire (${wrong.join(', ')})`}`);
+    return settled;
+  };
+
+  router.post('/npm-install', (req, res) => {
+    const current = settleInterrupted();
     if (current?.state === 'running' && Date.now() - new Date(current.startedAt).getTime() < TIMEOUT_MS) {
       return res.status(202).json({ status: 'running', startedAt: current.startedAt });
     }
@@ -110,7 +142,7 @@ function createDeployRouter({
 
     const { cmd, args } = npmCommand();
     const startedAt = new Date().toISOString();
-    writeStatus({ state: 'running', startedAt, lockHash: hash, command: [path.basename(cmd), ...args].join(' ') });
+    writeStatus({ state: 'running', startedAt, pid: process.pid, lockHash: hash, command: [path.basename(cmd), ...args].join(' ') });
     // Shell seulement pour npm sous Windows (npm.cmd) : il casserait les guillemets d'une commande node -e (tests).
     const child = spawn(cmd, args, {
       cwd: appRoot,
@@ -148,7 +180,7 @@ function createDeployRouter({
   });
 
   router.get('/npm-install', (_req, res) => {
-    res.json(readJson(statusFile) ?? { state: 'none' });
+    res.json(settleInterrupted() ?? { state: 'none' });
   });
 
   router.post('/run-migrations', async (_req, res) => {

@@ -136,6 +136,58 @@ test('o2switch (CloudLinux) : jamais de vrai dossier node_modules, « Run NPM In
   }
 });
 
+test('installation coupée par le redémarrage de l’appli (CloudLinux) : conclue d’après les modules installés', async () => {
+  const appRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mantrailing-restart-'));
+  const lock = JSON.stringify({
+    lockfileVersion: 3,
+    packages: { 'node_modules/mysql2': { version: '3.27.0' }, 'node_modules/kysely': { version: '0.28.20' } },
+  });
+  fs.writeFileSync(path.join(appRoot, 'package-lock.json'), lock);
+  fs.writeFileSync(path.join(appRoot, 'package.json'), JSON.stringify({ dependencies: { mysql2: '3.27.0', kysely: '0.28.20' } }));
+  const installModule = (name, version) => {
+    fs.mkdirSync(path.join(appRoot, 'node_modules', name), { recursive: true });
+    fs.writeFileSync(path.join(appRoot, 'node_modules', name, 'package.json'), JSON.stringify({ version }));
+  };
+  const hash = require('node:crypto').createHash('sha256').update(lock).digest('hex');
+  // État laissé par le processus d'avant le redémarrage (autre pid, installation lancée avant ce processus).
+  const stuck = JSON.stringify({ state: 'running', startedAt: new Date(Date.now() - 3_600_000).toISOString(), pid: -1, lockHash: hash });
+  fs.mkdirSync(path.join(appRoot, 'tmp'));
+  const app = express();
+  app.use(express.json());
+  app.use('/deploy', createDeployRouter({ appRoot, secret: 's', modulesLinkRequired: false }));
+  const other = await new Promise((resolve) => {
+    const s = app.listen(0, () => resolve(s));
+  });
+  const url = `http://127.0.0.1:${other.address().port}/deploy/npm-install`;
+  const get = async () => (await fetch(url, { headers: { 'x-deploy-secret': 's' } })).json();
+  try {
+    // Ancienne version restée en place (installation coupée avant la fin) : échec tout de suite, pas 10 min d'attente.
+    installModule('mysql2', '3.16.3');
+    installModule('kysely', '0.28.20');
+    fs.writeFileSync(path.join(appRoot, 'tmp', 'npm-install.json'), stuck);
+    let state = await get();
+    assert.equal(state.state, 'failed');
+    assert.match(state.error, /mysql2/);
+    assert.doesNotMatch(state.error, /kysely/);
+
+    // Tout à la bonne version : réussi, et le déploiement suivant trouve les dépendances à jour.
+    installModule('mysql2', '3.27.0');
+    fs.writeFileSync(path.join(appRoot, 'tmp', 'npm-install.json'), stuck);
+    state = await get();
+    assert.equal(state.state, 'done');
+    const again = await fetch(url, { method: 'POST', headers: { 'x-deploy-secret': 's', 'content-type': 'application/json' }, body: '{}' });
+    assert.equal((await again.json()).status, 'up-to-date');
+
+    // Installation lancée par ce processus-ci : jamais conclue à sa place.
+    const mine = { state: 'running', startedAt: new Date().toISOString(), pid: process.pid, lockHash: hash };
+    fs.writeFileSync(path.join(appRoot, 'tmp', 'npm-install.json'), JSON.stringify(mine));
+    assert.equal((await get()).state, 'running');
+  } finally {
+    other.close();
+    fs.rmSync(appRoot, { recursive: true, force: true });
+  }
+});
+
 test('o2switch : installation par cloudlinux-selector (jamais un npm ordinaire, qui casserait le lien)', () => {
   const { installCommand } = require('../src/deploy');
   const onO2switch = installCommand({
