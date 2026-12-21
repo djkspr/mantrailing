@@ -134,7 +134,7 @@ process.on('SIGINT', () => {
   buildUrl = `${jenkins}/job/${JOB}/${number}/`;
   console.log(`Passage Jenkins n° ${number}, à suivre aussi sur ${buildUrl}console\n`);
 
-  // Journal au fil de l'eau, sans les annotations de Jenkins (ESC[8m ha:////… ESC[0m, invisibles dans son interface)
+  // Journal au fil de l'eau, sans l'horodatage ni les annotations de Jenkins (ESC[8m ha:////… ESC[0m, invisibles dans son interface)
   // ni les lignes de structure du pipeline (« [Pipeline] … »).
   let start = 0;
   let pending = '';
@@ -142,7 +142,8 @@ process.on('SIGINT', () => {
     const lines = (pending + text).split('\n');
     pending = flush ? '' : lines.pop();
     for (const raw of lines) {
-      const line = raw.replace(/\x1b\[8mha:[^\x1b]*\x1b\[0m/g, '');
+      // Horodatage de Jenkins (UTC) gardé dans son journal, retiré ici.
+      const line = raw.replace(/\x1b\[8mha:[^\x1b]*\x1b\[0m/g, '').replace(/^\[\d{4}-\d\d-\d\dT[\d:.]+Z\] /, '');
       if (!line.startsWith('[Pipeline]')) process.stdout.write(`${line}\n`);
     }
   };
