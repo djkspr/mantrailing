@@ -56,10 +56,12 @@ if ($Step -eq 'unit') {
 $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 $serial = "emulator-$Port"
 $env:ANDROID_SERIAL = $serial
-# Émulateur neuf à chaque passage (-wipe-data, sans instantané) : aucun reste d'un passage précédent.
+# Émulateur neuf à chaque passage (-wipe-data, sans instantané) : aucun reste d'un passage précédent. Rendu par la carte
+# graphique (-gpu host, comme l'émulateur d'Android Studio) : en rendu logiciel (swiftshader), MapLibre plante (SIGSEGV
+# dans le Snapshotter, test OpenGpxFileTest).
 Write-Host "Démarrage de l'émulateur $Avd ($serial)…"
 $emu = Start-Process -PassThru -NoNewWindow -FilePath (Join-Path $env:ANDROID_HOME 'emulator\emulator.exe') `
-    -ArgumentList '-avd', $Avd, '-port', $Port, '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-wipe-data', '-gpu', 'swiftshader_indirect' `
+    -ArgumentList '-avd', $Avd, '-port', $Port, '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-wipe-data', '-gpu', 'host' `
     -RedirectStandardOutput "$env:TEMP\mantrailing-emulator.log" -RedirectStandardError "$env:TEMP\mantrailing-emulator.err"
 try {
     $deadline = (Get-Date).AddMinutes(6)
