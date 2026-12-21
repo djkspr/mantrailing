@@ -1,0 +1,70 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<!-- Job Jenkins « tests-mantrailing-api » : les tests lancés par `npm run test:remote` (server/scripts/test-remote.js). Ce fichier
+     est la référence : test:remote l'envoie à Jenkins à chaque lancement, une modification faite dans l'interface de
+     Jenkins serait écrasée. Le code arrive par git (push SSH de test:remote) dans le dossier de test de la machine,
+     sous refs/test-runs/<commit>. -->
+<flow-definition plugin="workflow-job">
+  <description>Tests de l'API Mantrailing lancés par « npm run test:remote » dans server/ (server/scripts/test-remote.js). Définition : server/jenkins/tests.xml, remise à jour à chaque lancement. « Lancer avec des paramètres » sans SNAPSHOT : relance le dernier code reçu.</description>
+  <keepDependencies>false</keepDependencies>
+  <quietPeriod>0</quietPeriod>
+  <properties>
+    <org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty/>
+    <jenkins.model.BuildDiscarderProperty>
+      <strategy class="hudson.tasks.LogRotator">
+        <daysToKeep>-1</daysToKeep>
+        <numToKeep>300</numToKeep>
+        <artifactDaysToKeep>-1</artifactDaysToKeep>
+        <artifactNumToKeep>-1</artifactNumToKeep>
+      </strategy>
+    </jenkins.model.BuildDiscarderProperty>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>SNAPSHOT</name>
+          <description>Commit à tester (40 caractères), envoyé par test:remote. Vide : le dernier code reçu.</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>LABEL</name>
+          <description>Commit testé, pour l'historique (rempli par test:remote).</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps">
+    <script><![CDATA[// Paramètre revérifié ici : il finit dans une ligne de commande.
+def snapshot = params.SNAPSHOT ?: ''
+if (snapshot && !(snapshot ==~ /[0-9a-f]{40}/)) error("SNAPSHOT invalide : ${snapshot}")
+currentBuild.displayName = "#${env.BUILD_NUMBER} ${snapshot ? snapshot.substring(0, 7) : '(dernier code reçu)'}"
+if (params.LABEL) currentBuild.description = params.LABEL
+
+node('built-in') {
+  ws('C:/Users/djksp/test-runner/mantrailing') {
+    timestamps {
+      ansiColor('xterm') {
+        stage('Code reçu') {
+          if (snapshot) {
+            bat "@git checkout -q --force --detach ${snapshot} && git clean -q -fd"
+            bat(script: "@git update-ref -d refs/test-runs/${snapshot}", returnStatus: true)
+          }
+          bat '@git log -1 --format="%%h %%s"'
+        }
+        stage('test:all') {
+          // Dépendances à jour, puis test:all de l'API (server/scripts/test-remote-runner.js).
+          dir('server') {
+            bat '@chcp 65001 >nul && node scripts/test-remote-runner.js'
+          }
+        }
+      }
+    }
+  }
+}
+]]></script>
+    <sandbox>true</sandbox>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

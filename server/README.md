@@ -51,6 +51,7 @@ npm install
 npm run db:local     # MariaDB 11.4 dans Docker, port 3307 (conteneur mantrailing-mariadb)
 npm test             # tests (chaque fichier repart d'une base vide construite par les migrations)
 npm run test:all     # idem, puis étiquette git « api-tested » si tout passe : la version que deploy.ps1 déploie
+npm run test:remote  # test:all sur la machine de test, par Jenkins ; « api-tested » posée ici si tout passe
 
 # Test de bout en bout avec l'appli (client Kotlin + ce serveur, connexion Google simulée) :
 node scripts/dev-server.js --reset          # http://127.0.0.1:3999
@@ -60,6 +61,21 @@ $env:MANTRAILING_TEST_SERVER='http://127.0.0.1:3999'; .\gradlew.bat :app:testDeb
 
 Configuration locale : `server/.env.local` (non versionné, voir `.env.example`), pour `npm run migrate` et
 `npm start`.
+
+### Tests sur la machine de test (Jenkins)
+
+`npm run test:remote` (dans `server/`) envoie l'état exact du dossier de travail à la machine de test par git (SSH),
+puis le job Jenkins **`tests-mantrailing-api`** y lance `test:all` : sortie affichée au fil de l'eau, journal gardé
+sur http://192.168.1.149:8090/job/tests-mantrailing-api/. Si tout passe et que `server/` n'a aucune modification
+non commitée, l'étiquette `api-tested` est posée sur ce poste. Ctrl+C n'arrête que le suivi.
+
+- Le job est défini par `server/jenkins/tests.xml`, renvoyé à Jenkins à chaque lancement (pas de modification dans
+  l'interface : elle serait écrasée).
+- Variables d'environnement du poste : `TEST_REMOTE` (ex. `djksp@192.168.1.149`), `JENKINS_USER`, `JENKINS_TOKEN`
+  (jeton d'API Jenkins), et au besoin `TEST_REMOTE_DIR` / `JENKINS_URL`.
+- Machine de test : Node, Docker Desktop, Jenkins, et un dépôt vide qui reçoit le code :
+  `git init C:\Users\djksp\test-runner\mantrailing`. Les dépendances s'installent au premier passage ; la base
+  MariaDB de test (port 3307) est créée par `test:all`.
 
 ## Mise en place chez o2switch (une fois)
 
