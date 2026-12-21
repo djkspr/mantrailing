@@ -13,6 +13,7 @@
     "test": "node --test --test-concurrency=1 \"test/**/*.test.js\"",
     "test:all": "node scripts/test-all.js",
     "test:remote": "node scripts/test-remote.js",
+    "deploy:remote": "node scripts/deploy-remote.js",
     "db:local": "node scripts/local-db.js",
     "migrate": "node migrate.js",
     "migrate:make": "knex migrate:make --knexfile knexfile.js -x js"

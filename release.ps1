@@ -1,6 +1,8 @@
 # Publie une version sur Google Play : tests unitaires + tests d'interface, AAB signé, puis envoi sur la piste de test.
 # Usage : .\release.ps1                     (un émulateur ou un téléphone doit être branché pour les tests d'interface)
 #         .\release.ps1 -SkipDeviceTests
+#         .\release.ps1 -Tested           (sans aucun test : le commit doit être celui marqué « android-tested » par
+#                                     npm run test:remote -- android ; c'est ce que lance Jenkins, cf. README)
 #         .\release.ps1 -Track alpha        (piste Play : internal [défaut], alpha = test fermé, beta, production)
 #         .\release.ps1 -NoUpload           (prépare l'AAB sans l'envoyer)
 #         .\release.ps1 -SkipApi            (API changée : prévenir seulement, sans la déployer)
@@ -10,6 +12,9 @@
 # ne doit jamais arriver sur les téléphones avant le serveur dont elle a besoin.
 param(
     [switch]$SkipDeviceTests,
+    # Version déjà testée (étiquette « android-tested ») : aucun test relancé ; l'API, si elle a changé, doit être
+    # marquée « api-tested » sur ce même commit et part sans tests.
+    [switch]$Tested,
     [switch]$NoUpload,
     [switch]$SkipApi,
     [string]$Track = 'internal'
@@ -26,6 +31,14 @@ if (-not (Test-Path keystore.properties)) {
 if (git status --porcelain) {
     throw 'Des modifications ne sont pas commitées : le versionCode (nombre de commits) ne serait pas unique.'
 }
+if ($Tested) {
+    $androidTested = git rev-parse --verify --quiet 'refs/tags/android-tested^{commit}'
+    if ("$androidTested".Trim() -ne (git rev-parse HEAD)) {
+        throw "-Tested : ce commit n'est pas celui marqué « android-tested » ($androidTested) : lancer npm run test:remote -- android (dans server/)."
+    }
+    $SkipDeviceTests = $true
+    Write-Host 'Version marquée « android-tested » : aucun test relancé.'
+}
 
 # Clé du compte de service Google Play (voir README) : chemin « playApiKey » de keystore.properties, sinon
 # emplacement par défaut. Vérifiée avant les tests pour ne pas les lancer pour rien.
@@ -35,10 +48,13 @@ if (-not $NoUpload -and -not (Test-Path $playKey)) {
     throw "Clé d'API Google Play absente ($playKey) : voir README, ou relancer avec -NoUpload."
 }
 
-node --test 'tools/*.test.mjs'
-if ($LASTEXITCODE -ne 0) { throw "Tests des outils en échec : rien n'est à envoyer." }
+if (-not $Tested) {
+    node --test 'tools/*.test.mjs'
+    if ($LASTEXITCODE -ne 0) { throw "Tests des outils en échec : rien n'est à envoyer." }
+}
 
-& .\gradlew.bat clean testDebugUnitTest bundleRelease --console=plain
+$gradleTasks = if ($Tested) { @('clean', 'bundleRelease') } else { @('clean', 'testDebugUnitTest', 'bundleRelease') }
+& .\gradlew.bat @gradleTasks --console=plain
 if ($LASTEXITCODE -ne 0) { throw "Échec (code $LASTEXITCODE) : rien n'est à envoyer." }
 
 if (-not $SkipDeviceTests) {
@@ -77,7 +93,7 @@ function Assert-Tests($dir, $label) {
     if (-not $total -or $bad) { throw "$label : $total tests, $bad en échec. Rien n'est à envoyer." }
     Write-Host "$label : $total tests OK"
 }
-Assert-Tests 'app\build\test-results\testDebugUnitTest' 'Tests unitaires'
+if (-not $Tested) { Assert-Tests 'app\build\test-results\testDebugUnitTest' 'Tests unitaires' }
 if (-not $SkipDeviceTests) { Assert-Tests 'app\build\outputs\androidTest-results\connected' "Tests d'interface" }
 
 $version = git rev-list --count HEAD
@@ -104,18 +120,28 @@ if ($api.Changed) {
         $apiSummary = "⚠ API À DÉPLOYER : $($api.Why). Lancer : cd server; npm run test:all; puis .\server\deploy.ps1"
         Write-Warning $apiSummary
     } else {
-        Write-Host "`nAPI : $($api.Why) : tests puis déploiement avant l'envoi de l'appli."
-        # Tests et étiquette « api-tested » dans le dépôt principal (ses dépendances npm y sont installées) :
-        # le commit marqué doit être celui qui part sur Google Play.
-        $mainRepo = (git worktree list --porcelain | Select-Object -First 1) -replace '^worktree ', ''
-        Push-Location (Join-Path $mainRepo 'server')
-        try {
-            npm run test:all
-            if ($LASTEXITCODE -ne 0) { throw "Tests de l'API en échec : ni l'API ni l'appli ne sont envoyées." }
-        } finally { Pop-Location }
-        $tested = git rev-parse api-tested
-        if ($tested -ne (git rev-parse HEAD)) {
-            throw "La version testée de l'API ($($tested.Substring(0,7))) n'est pas celle de cette publication (dépôt principal pas à jour, ou server/ modifié sans commit) : rien n'est envoyé."
+        if ($Tested) {
+            # Version déjà testée : l'API part sans tests, à condition d'être marquée « api-tested » sur ce commit.
+            Write-Host "`nAPI : $($api.Why) : déploiement de la version testée avant l'envoi de l'appli."
+            $mainRepo = (git worktree list --porcelain | Select-Object -First 1) -replace '^worktree ', ''
+            $apiTested = git rev-parse --verify --quiet 'refs/tags/api-tested^{commit}'
+            if ("$apiTested".Trim() -ne (git rev-parse HEAD)) {
+                throw "L'API a changé mais n'est pas marquée « api-tested » sur ce commit : lancer npm run test:remote (dans server/), puis recommencer. Rien n'est envoyé."
+            }
+        } else {
+            Write-Host "`nAPI : $($api.Why) : tests puis déploiement avant l'envoi de l'appli."
+            # Tests et étiquette « api-tested » dans le dépôt principal (ses dépendances npm y sont installées) :
+            # le commit marqué doit être celui qui part sur Google Play.
+            $mainRepo = (git worktree list --porcelain | Select-Object -First 1) -replace '^worktree ', ''
+            Push-Location (Join-Path $mainRepo 'server')
+            try {
+                npm run test:all
+                if ($LASTEXITCODE -ne 0) { throw "Tests de l'API en échec : ni l'API ni l'appli ne sont envoyées." }
+            } finally { Pop-Location }
+            $tested = git rev-parse api-tested
+            if ($tested -ne (git rev-parse HEAD)) {
+                throw "La version testée de l'API ($($tested.Substring(0,7))) n'est pas celle de cette publication (dépôt principal pas à jour, ou server/ modifié sans commit) : rien n'est envoyé."
+            }
         }
         pwsh -NoProfile -File (Join-Path $mainRepo 'server\deploy.ps1')
         if ($LASTEXITCODE -ne 0) { throw "Déploiement de l'API en échec : l'appli n'est pas envoyée (l'AAB reste dans $out)." }

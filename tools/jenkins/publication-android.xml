@@ -1,0 +1,101 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<!-- Job Jenkins « publication-mantrailing-android » : publication de l'appli sur Google Play lancée par
+     `npm run deploy:remote` (cible android) dans server/ (server/scripts/deploy-remote.js). Publie la version
+     « android-tested » envoyée par le poste avec release.ps1 -Tested : AUCUN test n'est relancé ; l'API part d'abord si
+     elle a changé (elle doit être « api-tested » sur le même commit). Ce fichier est la référence : deploy:remote
+     l'envoie à Jenkins à chaque lancement. Clé de signature et compte Google Play : ~/.android-keys et
+     C:\Users\djksp\keys de la machine de test. -->
+<flow-definition plugin="workflow-job">
+  <description>Publication de l'appli Android Mantrailing sur Google Play, lancée par « npm run deploy:remote » (cible android) dans server/ : la version marquée « android-tested », sans relancer les tests. Définition : tools/jenkins/publication-android.xml, remise à jour à chaque lancement.</description>
+  <keepDependencies>false</keepDependencies>
+  <quietPeriod>0</quietPeriod>
+  <properties>
+    <org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty/>
+    <jenkins.model.BuildDiscarderProperty>
+      <strategy class="hudson.tasks.LogRotator">
+        <daysToKeep>-1</daysToKeep>
+        <numToKeep>300</numToKeep>
+        <artifactDaysToKeep>-1</artifactDaysToKeep>
+        <artifactNumToKeep>-1</artifactNumToKeep>
+      </strategy>
+    </jenkins.model.BuildDiscarderProperty>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>COMMIT</name>
+          <description>Commit marqué « android-tested » à publier (40 caractères), envoyé par deploy:remote.</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>TRACK</name>
+          <description>Piste Google Play (internal = tests internes, alpha = test fermé).</description>
+          <choices class="java.util.Arrays$ArrayList">
+            <a class="string-array">
+              <string>internal</string>
+              <string>alpha</string>
+              <string>beta</string>
+              <string>production</string>
+            </a>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>LABEL</name>
+          <description>Résumé pour l'historique (rempli par deploy:remote).</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps">
+    <script><![CDATA[// Paramètres revérifiés ici ; ils passent au script par des variables d'environnement.
+def commit = params.COMMIT ?: ''
+def track = params.TRACK ?: ''
+if (!(commit ==~ /[0-9a-f]{40}/)) error("COMMIT invalide : ${commit}")
+if (!(track in ['internal', 'alpha', 'beta', 'production'])) error("TRACK invalide : ${track}")
+currentBuild.displayName = "#${env.BUILD_NUMBER} ${track} ${commit.substring(0, 7)}"
+if (params.LABEL) currentBuild.description = params.LABEL
+
+// Même dossier que le déploiement de l'API (release.ps1 le lance quand l'API a changé).
+lock('dossier de déploiement de Mantrailing') {
+  node('built-in') {
+    ws('C:/Users/djksp/ci/mantrailing') {
+      timestamps {
+        ansiColor('xterm') {
+          withEnv(["DEPLOY_COMMIT=${commit}", "DEPLOY_TRACK=${track}"]) {
+            stage('Version « android-tested »') {
+              pwsh '''
+                $tested = git rev-parse --verify --quiet 'refs/tags/android-tested^{commit}'
+                if ("$tested".Trim() -ne $env:DEPLOY_COMMIT) { throw "L'étiquette « android-tested » ($tested) ne désigne pas le commit demandé ($env:DEPLOY_COMMIT)." }
+                git checkout -q --force --detach $env:DEPLOY_COMMIT
+                if ($LASTEXITCODE) { exit 1 }
+                git log -1 --format='%h %s'
+              '''
+            }
+            stage("Publication sur Google Play (${track})") {
+              pwsh '''
+                # Secrets et chemins (JAVA_HOME, ANDROID_HOME) relus dans les variables du compte : Jenkins a pu démarrer avant.
+                foreach ($scope in 'Machine', 'User') {
+                  foreach ($v in [Environment]::GetEnvironmentVariables($scope).GetEnumerator()) {
+                    if ($v.Key -ne 'Path') { Set-Item "env:$($v.Key)" $v.Value }
+                  }
+                }
+                $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+                # Clé de signature (keystore.properties, non versionné) : celle de la machine, comme sur le poste.
+                Copy-Item "$env:USERPROFILE\.android-keys\mantrailing-keystore.properties" keystore.properties -Force
+                & pwsh -NoProfile -NonInteractive -File release.ps1 -Tested -Track $env:DEPLOY_TRACK
+                exit $LASTEXITCODE
+              '''
+            }
+          }
+        }
+      }
+    }
+  }
+}
+]]></script>
+    <sandbox>true</sandbox>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

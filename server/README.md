@@ -52,6 +52,7 @@ npm run db:local     # MariaDB 11.4 dans Docker, port 3307 (conteneur mantrailin
 npm test             # tests (chaque fichier repart d'une base vide construite par les migrations)
 npm run test:all     # idem, puis étiquette git « api-tested » si tout passe : la version que deploy.ps1 déploie
 npm run test:remote  # test:all sur la machine de test, par Jenkins ; « api-tested » posée ici si tout passe
+npm run deploy:remote  # déploie « api-tested » par Jenkins (server/deploy.ps1 là-bas), SANS relancer les tests
 
 # Test de bout en bout avec l'appli (client Kotlin + ce serveur, connexion Google simulée) :
 node scripts/dev-server.js --reset          # http://127.0.0.1:3999
@@ -73,6 +74,10 @@ non commitée, l'étiquette `api-tested` est posée sur ce poste. Ctrl+C n'arrê
   l'interface : elle serait écrasée).
 - Variables d'environnement du poste : `TEST_REMOTE` (ex. `djksp@192.168.1.149`), `JENKINS_USER`, `JENKINS_TOKEN`
   (jeton d'API Jenkins), et au besoin `TEST_REMOTE_DIR` / `JENKINS_URL`.
+- Déploiement : `npm run deploy:remote` envoie le commit `api-tested` au dépôt de déploiement de la machine de test
+  (`C:\Users\djksp\ci\mantrailing`, WinSCP .NET dans son `tools\winscp-automation`, variables MANTRAILING_* copiées
+  le 2026-12-21), où le job **`deploiement-mantrailing-api`** lance `server\deploy.ps1` (`--no-server-update` : envoi
+  seul). Job : `server/jenkins/deploiement.xml`.
 - Machine de test : Node, Docker Desktop, Jenkins, et un dépôt vide qui reçoit le code :
   `git init C:\Users\djksp\test-runner\mantrailing`. Les dépendances s'installent au premier passage ; la base
   MariaDB de test (port 3307) est créée par `test:all`.

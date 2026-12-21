@@ -1,0 +1,94 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<!-- Job Jenkins « deploiement-mantrailing-api » : déploiement de l'API lancé par `npm run deploy:remote` dans server/
+     (server/scripts/deploy-remote.js). Déploie la version « api-tested » envoyée par le poste avec server/deploy.ps1 ;
+     AUCUN test n'est relancé. Ce fichier est la référence : deploy:remote l'envoie à Jenkins à chaque lancement.
+     Dossier : C:\Users\djksp\ci\mantrailing (worktree voisin mantrailing-deploy), verrou commun avec la publication
+     Android (tools/jenkins/publication-android.xml). -->
+<flow-definition plugin="workflow-job">
+  <description>Déploiement de l'API Mantrailing, lancé par « npm run deploy:remote » dans server/ : la version marquée « api-tested », sans relancer les tests. Définition : server/jenkins/deploiement.xml, remise à jour à chaque lancement.</description>
+  <keepDependencies>false</keepDependencies>
+  <quietPeriod>0</quietPeriod>
+  <properties>
+    <org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty/>
+    <jenkins.model.BuildDiscarderProperty>
+      <strategy class="hudson.tasks.LogRotator">
+        <daysToKeep>-1</daysToKeep>
+        <numToKeep>300</numToKeep>
+        <artifactDaysToKeep>-1</artifactDaysToKeep>
+        <artifactNumToKeep>-1</artifactNumToKeep>
+      </strategy>
+    </jenkins.model.BuildDiscarderProperty>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>COMMIT</name>
+          <description>Commit marqué « api-tested » à déployer (40 caractères), envoyé par deploy:remote.</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>OPTIONS</name>
+          <description>Vide, ou -NoServerUpdate.</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>LABEL</name>
+          <description>Résumé pour l'historique (rempli par deploy:remote).</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps">
+    <script><![CDATA[// Paramètres revérifiés ici ; ils passent au script par des variables d'environnement.
+def commit = params.COMMIT ?: ''
+def options = params.OPTIONS ?: ''
+if (!(commit ==~ /[0-9a-f]{40}/)) error("COMMIT invalide : ${commit}")
+if (!(options in ['', '-NoServerUpdate'])) error("OPTIONS refusées : ${options}")
+currentBuild.displayName = "#${env.BUILD_NUMBER} api ${commit.substring(0, 7)}"
+if (params.LABEL) currentBuild.description = params.LABEL
+
+lock('dossier de déploiement de Mantrailing') {
+  node('built-in') {
+    ws('C:/Users/djksp/ci/mantrailing') {
+      timestamps {
+        ansiColor('xterm') {
+          withEnv(["DEPLOY_COMMIT=${commit}", "DEPLOY_OPTIONS=${options}"]) {
+            stage('Version « api-tested »') {
+              pwsh '''
+                $tested = git rev-parse --verify --quiet 'refs/tags/api-tested^{commit}'
+                if ("$tested".Trim() -ne $env:DEPLOY_COMMIT) { throw "L'étiquette « api-tested » ($tested) ne désigne pas le commit demandé ($env:DEPLOY_COMMIT)." }
+                git checkout -q --force --detach $env:DEPLOY_COMMIT
+                if ($LASTEXITCODE) { exit 1 }
+                git log -1 --format='%h %s'
+              '''
+            }
+            stage('Déploiement de l\'API') {
+              pwsh '''
+                # Secrets et chemins (JAVA_HOME, ANDROID_HOME) relus dans les variables du compte : Jenkins a pu démarrer avant.
+                foreach ($scope in 'Machine', 'User') {
+                  foreach ($v in [Environment]::GetEnvironmentVariables($scope).GetEnumerator()) {
+                    if ($v.Key -ne 'Path') { Set-Item "env:$($v.Key)" $v.Value }
+                  }
+                }
+                $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+                $a = @('-Version', 'tested')
+                if ($env:DEPLOY_OPTIONS) { $a += $env:DEPLOY_OPTIONS }
+                # -NonInteractive : une question du script (Read-Host) arrête le déploiement au lieu de l'attendre.
+                & pwsh -NoProfile -NonInteractive -File server/deploy.ps1 @a
+                exit $LASTEXITCODE
+              '''
+            }
+          }
+        }
+      }
+    }
+  }
+}
+]]></script>
+    <sandbox>true</sandbox>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

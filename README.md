@@ -43,8 +43,8 @@ Ouvrir le dossier dans Android Studio, ou en ligne de commande (JDK d'Android St
 où le job Jenkins **`tests-mantrailing-android`** lance les tests unitaires puis les tests d'interface sur un
 émulateur démarré pour l'occasion (sans fenêtre, effacé à chaque passage) et éteint à la fin. Sortie au fil de l'eau
 dans le terminal, journal, résultats par test et rapports Gradle gardés sur
-http://192.168.1.149:8090/job/tests-mantrailing-android/. Pas d'étiquette : `release.ps1` refait ses tests avant
-l'envoi. Déroulé : `tools/test-android-ci.ps1` ; job : `tools/jenkins/tests-android.xml` (renvoyé à Jenkins à chaque
+http://192.168.1.149:8090/job/tests-mantrailing-android/. Si tout passe sur un dépôt propre, l'étiquette
+`android-tested` est posée sur ce poste : c'est la version que publie `npm run deploy:remote -- android`. Déroulé : `tools/test-android-ci.ps1` ; job : `tools/jenkins/tests-android.xml` (renvoyé à Jenkins à chaque
 lancement). Un seul passage lourd à la fois sur la machine (verrou partagé avec les tests navigateur des autres
 projets). Configuration du poste : celle de l'API (`server/README.md`, « Tests sur la machine de test »).
 
@@ -53,6 +53,16 @@ Machine de test (installé le 2026-12-21) : JDK 21 (Temurin, `JAVA_HOME`), SDK A
 system-images;android-36.1;google_apis_playstore;x86_64), AVD `CI_Phone` (medium_phone) et la Plateforme de
 l'hyperviseur Windows (`emulator -accel-check` : « WHPX … usable »). Nouvelle plateforme demandée par Gradle :
 `sdkmanager "platforms;android-NN"` là-bas.
+
+### Publier par Jenkins (sans relancer les tests)
+
+`npm run deploy:remote -- android` (dans `server/`, option `--track=alpha` etc.) publie sur Google Play la version marquée
+`android-tested`, depuis la machine de test : job Jenkins **`publication-mantrailing-android`**, qui lance
+`release.ps1 -Tested` (AUCUN test relancé ; AAB signé avec la clé de `~/.android-keys` de la machine, envoi par le
+compte de service de `C:\Users\djksp\keys`). Si l'API a changé depuis la version en ligne, elle part d'abord, à
+condition d'être marquée `api-tested` sur le même commit (sinon rien n'est envoyé). L'étiquette `play-v<versionCode>`
+posée là-bas est rapatriée sur ce poste. Job : `tools/jenkins/publication-android.xml`, renvoyé à Jenkins à chaque
+lancement.
 
 ### Publier sur le Play Store (tests internes)
 
