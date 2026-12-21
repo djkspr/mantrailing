@@ -16,7 +16,10 @@
 //   JENKINS_URL      défaut : http://<machine de TEST_REMOTE>:8090
 // Installation : server/README.md, « Tests sur la machine de test ».
 //
-// Usage : npm run test:remote   (dans server/ ; Ctrl+C arrête seulement le suivi : les tests continuent dans Jenkins)
+// Usage (dans server/ ; Ctrl+C arrête seulement le suivi : les tests continuent dans Jenkins) :
+//   npm run test:remote              tests de l'API (job tests-mantrailing-api, server/jenkins/tests.xml)
+//   npm run test:remote -- android   tests de l'appli Android, unitaires puis d'interface sur un émulateur de la machine
+//                                    de test (job tests-mantrailing-android, tools/jenkins/tests-android.xml), sans étiquette
 // (Même outil que dans les autres projets, recopié : les projets restent indépendants.)
 const { spawnSync, execSync } = require('child_process');
 const fs = require('fs');
@@ -33,8 +36,13 @@ const fail = (message, code = 2) => {
   process.exit(code);
 };
 
-const JOB = 'tests-mantrailing-api';
-const TAG = 'api-tested';
+const target = process.argv[2] ?? 'api';
+if (!['api', 'android'].includes(target)) fail(`Cible inconnue : ${target} (api ou android).`);
+const android = target === 'android';
+const JOB = android ? 'tests-mantrailing-android' : 'tests-mantrailing-api';
+const JOB_XML = android ? path.join(root, 'tools', 'jenkins', 'tests-android.xml') : path.join(serverDir, 'jenkins', 'tests.xml');
+// Étiquette des versions testées : l'API seulement (server/deploy.ps1) ; l'appli est testée par release.ps1 avant envoi.
+const TAG = android ? null : 'api-tested';
 const host = process.env.TEST_REMOTE;
 const dir = process.env.TEST_REMOTE_DIR || 'C:/Users/djksp/test-runner/mantrailing';
 if (!host) fail("TEST_REMOTE n'est pas défini (ex. djksp@192.168.1.149).");
@@ -61,7 +69,7 @@ if (dirty) {
     fs.rmSync(index, { force: true });
   }
 }
-const label = `${git('log -1 --format="%h — %s"')}${dirtyTracked ? ' + modifications non commitées (server/)' : dirty ? ' + autres modifications' : ''}`;
+const label = `${git('log -1 --format="%h — %s"')}${android ? (dirty ? ' + modifications non commitées' : '') : dirtyTracked ? ' + modifications non commitées (server/)' : dirty ? ' + autres modifications' : ''}`;
 console.log(`Commit testé : ${label}`);
 
 // Envoi de l'instantané, une référence par passage (plusieurs peuvent attendre leur tour dans Jenkins ; le job la
@@ -108,7 +116,7 @@ process.on('SIGINT', () => {
 
 (async () => {
   // Job créé ou mis à jour depuis le dépôt.
-  const xml = fs.readFileSync(path.join(serverDir, 'jenkins', 'tests.xml'));
+  const xml = fs.readFileSync(JOB_XML);
   const type = 'application/xml; charset=utf-8';
   let res = await patiently(() => api(`/job/${JOB}/config.xml`, { method: 'POST', body: xml, type }));
   if (res.status === 404) res = await api(`/createItem?name=${JOB}`, { method: 'POST', body: xml, type });
@@ -167,7 +175,9 @@ process.on('SIGINT', () => {
     console.log(red(`Tests en échec sur la machine de test (Jenkins : ${result}) : version non marquée. Journal : ${buildUrl}console`));
     process.exit(1);
   }
-  if (dirtyTracked || serverStatus()) {
+  if (!TAG) {
+    console.log('\x1b[32mTests passés.\x1b[0m');
+  } else if (dirtyTracked || serverStatus()) {
     console.log(yellow(`Tests passés, mais modifications non commitées : version non marquée « ${TAG} ».`));
   } else if (git('rev-parse HEAD') !== head) {
     console.log(yellow('Tests passés, mais le commit a changé pendant les tests : version non marquée.'));

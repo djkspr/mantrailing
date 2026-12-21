@@ -37,6 +37,23 @@ Ouvrir le dossier dans Android Studio, ou en ligne de commande (JDK d'Android St
 ./gradlew installDebug               # installer sur le téléphone
 ```
 
+### Tests sur la machine de test (Jenkins)
+
+`npm run test:remote -- android` (dans `server/`) envoie l'état exact du dossier de travail à la machine de test,
+où le job Jenkins **`tests-mantrailing-android`** lance les tests unitaires puis les tests d'interface sur un
+émulateur démarré pour l'occasion (sans fenêtre, effacé à chaque passage) et éteint à la fin. Sortie au fil de l'eau
+dans le terminal, journal, résultats par test et rapports Gradle gardés sur
+http://192.168.1.149:8090/job/tests-mantrailing-android/. Pas d'étiquette : `release.ps1` refait ses tests avant
+l'envoi. Déroulé : `tools/test-android-ci.ps1` ; job : `tools/jenkins/tests-android.xml` (renvoyé à Jenkins à chaque
+lancement). Un seul passage lourd à la fois sur la machine (verrou partagé avec les tests navigateur des autres
+projets). Configuration du poste : celle de l'API (`server/README.md`, « Tests sur la machine de test »).
+
+Machine de test (installé le 2026-12-21) : JDK 21 (Temurin, `JAVA_HOME`), SDK Android dans
+`%LOCALAPPDATA%\Android\Sdk` (`ANDROID_HOME` ; platform-tools, platforms;android-37.0, build-tools;36.1.0, emulator,
+system-images;android-36.1;google_apis_playstore;x86_64), AVD `CI_Phone` (medium_phone) et la Plateforme de
+l'hyperviseur Windows (`emulator -accel-check` : « WHPX … usable »). Nouvelle plateforme demandée par Gradle :
+`sdkmanager "platforms;android-NN"` là-bas.
+
 ### Publier sur le Play Store (tests internes)
 
 Signature : clé d'envoi `%USERPROFILE%\.android-keys\mantrailing-upload.jks`, ses mots de passe dans
