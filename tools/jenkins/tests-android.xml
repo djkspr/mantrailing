@@ -1,6 +1,6 @@
 <?xml version='1.1' encoding='UTF-8'?>
 <!-- Job Jenkins « tests-mantrailing-android » : tests de l'appli Android (unitaires, puis d'interface sur un émulateur
-     démarré pour l'occasion), lancés par `npm run test:remote -- android` dans server/ (server/scripts/test-remote.js).
+     démarré pour l'occasion), lancés par `npm run test:remote` (cible android) dans server/ (server/scripts/test-remote.js).
      Ce fichier est la référence : test:remote l'envoie à Jenkins à chaque lancement, une modification faite dans
      l'interface de Jenkins serait écrasée. Déroulé : tools/test-android-ci.ps1. Verrou commun aux suites lourdes de la
      machine (navigateurs, émulateur) : deux en même temps la saturent. -->
