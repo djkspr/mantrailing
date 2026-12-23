@@ -4,7 +4,10 @@
      « android-tested » envoyée par le poste avec release.ps1 -Tested : AUCUN test n'est relancé ; l'API part d'abord si
      elle a changé (elle doit être « api-tested » sur le même commit). Ce fichier est la référence : deploy:remote
      l'envoie à Jenkins à chaque lancement. Clé de signature et compte Google Play : ~/.android-keys et
-     C:\Users\djksp\keys de la machine de test. -->
+     C:\Users\djksp\keys de la machine de test.
+     Version relue sur GitHub (étiquette « android-tested », posée et poussée par le job des tests quand tout est vert). Sans
+     COMMIT (créneaux 8, 12, 16 et 20 h) : déploiement planifié de « android-tested » si elle a changé depuis le dernier
+     (repère C:\Users\djksp\ci\.scheduled-deploy-marker-mantrailing-android ; premier passage : repère posé, rien de déployé). -->
 <flow-definition plugin="workflow-job">
   <description>Publication de l'appli Android Mantrailing sur Google Play, lancée par « npm run deploy:remote » (cible android) dans server/ : la version marquée « android-tested », sans relancer les tests. Définition : tools/jenkins/publication-android.xml, remise à jour à chaque lancement.</description>
   <keepDependencies>false</keepDependencies>
@@ -23,7 +26,7 @@
       <parameterDefinitions>
         <hudson.model.StringParameterDefinition>
           <name>COMMIT</name>
-          <description>Commit marqué « android-tested » à publier (40 caractères), envoyé par deploy:remote.</description>
+          <description>Commit marqué « android-tested » sur GitHub à déployer (40 caractères), rempli par deploy:remote. Vide : déploiement planifié (« android-tested » de GitHub si elle a changé).</description>
           <defaultValue></defaultValue>
           <trim>true</trim>
         </hudson.model.StringParameterDefinition>
@@ -46,14 +49,24 @@
           <trim>true</trim>
         </hudson.model.StringParameterDefinition>      </parameterDefinitions>
     </hudson.model.ParametersDefinitionProperty>
+    <org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>
+      <triggers>
+        <hudson.triggers.TimerTrigger>
+          <spec>35 8,12,16,20 * * *</spec>
+        </hudson.triggers.TimerTrigger>
+      </triggers>
+    </org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>
   </properties>
   <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps">
     <script><![CDATA[// Paramètres revérifiés ici ; ils passent au script par des variables d'environnement.
 def commit = params.COMMIT ?: ''
 def track = params.TRACK ?: ''
-if (!(commit ==~ /[0-9a-f]{40}/)) error("COMMIT invalide : ${commit}")
+if (commit && !(commit ==~ /[0-9a-f]{40}/)) error("COMMIT invalide : ${commit}")
+// Sans COMMIT : passage planifié (créneaux), avec les valeurs par défaut des autres paramètres.
+def scheduled = !commit
+def decision = 'skip'
 if (!(track in ['internal', 'alpha', 'beta', 'production'])) error("TRACK invalide : ${track}")
-currentBuild.displayName = "#${env.BUILD_NUMBER} ${track} ${commit.substring(0, 7)}"
+def namePrefix = "#${env.BUILD_NUMBER} ${track} "
 if (params.LABEL) currentBuild.description = params.LABEL
 
 // Même dossier que le déploiement de l'API (release.ps1 le lance quand l'API a changé).
@@ -63,16 +76,46 @@ lock('dossier de déploiement de Mantrailing') {
       timestamps {
         ansiColor('xterm') {
           withEnv(["DEPLOY_COMMIT=${commit}", "DEPLOY_TRACK=${track}"]) {
-            stage('Version « android-tested »') {
+            stage('Version « android-tested » (GitHub)') {
               pwsh '''
-                $tested = git rev-parse --verify --quiet 'refs/tags/android-tested^{commit}'
-                if ("$tested".Trim() -ne $env:DEPLOY_COMMIT) { throw "L'étiquette « android-tested » ($tested) ne désigne pas le commit demandé ($env:DEPLOY_COMMIT)." }
-                git checkout -q --force --detach $env:DEPLOY_COMMIT
-                if ($LASTEXITCODE) { exit 1 }
-                git log -1 --format='%h %s'
+                git fetch --quiet --force 'https://github.com/djkspr/mantrailing.git' '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/android-tested:refs/tags/android-tested'
+                if ($LASTEXITCODE) { throw "GitHub injoignable, ou pas encore d'étiquette « android-tested » (aucun passage de tests vert)." }
+                # release.ps1 -Tested déploie aussi l'API si elle a changé, à condition qu'elle soit « api-tested » sur ce commit.
+                git fetch --quiet --force 'https://github.com/djkspr/mantrailing.git' '+refs/tags/api-tested:refs/tags/api-tested' 2>$null
+                $tested = (git rev-parse 'refs/tags/android-tested^{commit}').Trim()
+                $marker = Join-Path (Split-Path (Get-Location).Path -Parent) '.scheduled-deploy-marker-mantrailing-android'
+                $last = if (Test-Path $marker) { (Get-Content $marker -Raw).Trim() } else { '' }
+                if ($env:DEPLOY_COMMIT) {
+                  if ($tested -ne $env:DEPLOY_COMMIT) { throw "L'étiquette « android-tested » de GitHub ($tested) ne désigne pas le commit demandé ($env:DEPLOY_COMMIT)." }
+                  $decision = $tested
+                } elseif (-not $last) {
+                  $tested | Out-File $marker -Encoding ascii -NoNewline
+                  Write-Host "Premier passage planifié : repère posé sur $($tested.Substring(0, 8)), rien de déployé. Seule une version « android-tested » plus récente le sera."
+                  $decision = 'skip'
+                } elseif ($last -eq $tested) {
+                  Write-Host "Version « android-tested » déjà déployée ($($tested.Substring(0, 8))) : rien à déployer."
+                  $decision = 'skip'
+                } elseif ($(git diff --quiet $last $tested -- app build.gradle.kts settings.gradle.kts gradle.properties gradle 2>$null; $LASTEXITCODE) -eq 0) {
+                  # Appli inchangée depuis la dernière publication planifiée : rien à publier.
+                  $tested | Out-File $marker -Encoding ascii -NoNewline
+                  Write-Host "Appli inchangée depuis $($last.Substring(0, 8)) : rien à publier."
+                  $decision = 'skip'
+                } else {
+                  $decision = $tested
+                }
+                if ($decision -ne 'skip') {
+                  # Scripts de déploiement de cette version (le script de déploiement construit lui-même la version testée).
+                  git checkout -q --force --detach $tested
+                  if ($LASTEXITCODE) { exit 1 }
+                  git log -1 --format='%h %s'
+                }
+                $decision | Out-File .deploy-decision -Encoding ascii -NoNewline
               '''
+              decision = readFile('.deploy-decision').trim()
+              currentBuild.displayName = "${namePrefix}${decision == 'skip' ? '(rien à déployer)' : decision.take(8)}"
+              if (decision == 'skip') currentBuild.result = 'NOT_BUILT'
             }
-            stage("Publication sur Google Play (${track})") {
+            if (decision != 'skip') stage("Publication sur Google Play (${track})") {
               pwsh '''
                 # Secrets et chemins (JAVA_HOME, ANDROID_HOME) relus dans les variables du compte : Jenkins a pu démarrer avant.
                 foreach ($scope in 'Machine', 'User') {
@@ -86,6 +129,15 @@ lock('dossier de déploiement de Mantrailing') {
                 & pwsh -NoProfile -NonInteractive -File release.ps1 -Tested -Track $env:DEPLOY_TRACK
                 exit $LASTEXITCODE
               '''
+            }
+            if (scheduled && decision != 'skip') {
+              stage('Repère du déploiement planifié') {
+                pwsh '''
+                  $marker = Join-Path (Split-Path (Get-Location).Path -Parent) '.scheduled-deploy-marker-mantrailing-android'
+                  (git rev-parse HEAD).Trim() | Out-File $marker -Encoding ascii -NoNewline
+                  Write-Host "Dernier déploiement planifié : $(git log -1 --format='%h %s')"
+                '''
+              }
             }
           }
         }

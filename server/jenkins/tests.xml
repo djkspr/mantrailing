@@ -1,10 +1,12 @@
 <?xml version='1.1' encoding='UTF-8'?>
-<!-- Job Jenkins « tests-mantrailing-api » : les tests lancés par `npm run test:remote` (server/scripts/test-remote.js). Ce fichier
-     est la référence : test:remote l'envoie à Jenkins à chaque lancement, une modification faite dans l'interface de
-     Jenkins serait écrasée. Le code arrive par git (push SSH de test:remote) dans le dossier de test de la machine,
-     sous refs/test-runs/<commit>. -->
+<!-- Job Jenkins « tests-mantrailing-api » (cf. server/README.md « Flux : du poste à la prod ») : Jenkins surveille GitHub (main) toutes les 2 minutes ; à
+     chaque nouveau commit, les tests tournent sur la machine de test et, si tout est vert, l'étiquette « api-tested » est
+     posée sur ce commit et poussée sur GitHub. Le déploiement (planifié ou à la demande) part de cette étiquette.
+     Ce fichier est la référence : `npm run test:remote` l'envoie à Jenkins à chaque lancement, une modification faite
+     dans l'interface de Jenkins serait écrasée. Le code vient de GitHub (identifiants git de la session Windows :
+     Jenkins tourne dans la session), jamais du poste. -->
 <flow-definition plugin="workflow-job">
-  <description>Tests de l'API Mantrailing lancés par « npm run test:remote » dans server/ (server/scripts/test-remote.js). Définition : server/jenkins/tests.xml, remise à jour à chaque lancement. « Lancer avec des paramètres » sans SNAPSHOT : relance le dernier code reçu.</description>
+  <description>Tests à chaque commit poussé sur GitHub (main) ; si tout est vert, étiquette « api-tested » posée et poussée sur GitHub. Définition : server/jenkins/tests.xml, remise à jour par « npm run test:remote ». « Lancer avec des paramètres » sans COMMIT : dernier commit de main.</description>
   <keepDependencies>false</keepDependencies>
   <quietPeriod>0</quietPeriod>
   <properties>
@@ -20,37 +22,48 @@
     <hudson.model.ParametersDefinitionProperty>
       <parameterDefinitions>
         <hudson.model.StringParameterDefinition>
-          <name>SNAPSHOT</name>
-          <description>Commit à tester (40 caractères), envoyé par test:remote. Vide : le dernier code reçu.</description>
-          <defaultValue></defaultValue>
-          <trim>true</trim>
-        </hudson.model.StringParameterDefinition>
-        <hudson.model.StringParameterDefinition>
-          <name>LABEL</name>
-          <description>Commit testé, pour l'historique (rempli par test:remote).</description>
+          <name>COMMIT</name>
+          <description>Commit de main à tester (40 caractères). Vide : le dernier commit de main.</description>
           <defaultValue></defaultValue>
           <trim>true</trim>
         </hudson.model.StringParameterDefinition>
       </parameterDefinitions>
     </hudson.model.ParametersDefinitionProperty>
+    <org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>
+      <triggers>
+        <hudson.triggers.SCMTrigger>
+          <spec>H/2 * * * *</spec>
+          <ignorePostCommitHooks>false</ignorePostCommitHooks>
+        </hudson.triggers.SCMTrigger>
+      </triggers>
+    </org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>
   </properties>
   <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps">
     <script><![CDATA[// Paramètre revérifié ici : il finit dans une ligne de commande.
-def snapshot = params.SNAPSHOT ?: ''
-if (snapshot && !(snapshot ==~ /[0-9a-f]{40}/)) error("SNAPSHOT invalide : ${snapshot}")
-currentBuild.displayName = "#${env.BUILD_NUMBER} ${snapshot ? snapshot.substring(0, 7) : '(dernier code reçu)'}"
-if (params.LABEL) currentBuild.description = params.LABEL
+def commit = params.COMMIT ?: ''
+if (commit && !(commit ==~ /[0-9a-f]{40}/)) error("COMMIT invalide : ${commit}")
 
+// Même dossier que les tests Android : un seul des deux à la fois.
+lock('dossier de test de Mantrailing') {
 node('built-in') {
   ws('C:/Users/djksp/test-runner/mantrailing') {
     timestamps {
       ansiColor('xterm') {
-        stage('Code reçu') {
-          if (snapshot) {
-            bat "@git checkout -q --force --detach ${snapshot} && git clean -q -fd"
-            bat(script: "@git update-ref -d refs/test-runs/${snapshot}", returnStatus: true)
+        stage('Code (GitHub)') {
+          // Toujours main : c'est aussi la référence de la surveillance de GitHub. Sans les étiquettes (git refuserait
+          // d'écraser celles déjà ici) : celle de GitHub est relue au moment de la pousser.
+          checkout([$class: 'GitSCM', branches: [[name: 'refs/heads/main']],
+                    userRemoteConfigs: [[url: 'https://github.com/djkspr/mantrailing.git']],
+                    extensions: [[$class: 'CloneOption', noTags: true, shallow: false, timeout: 20]]])
+          if (commit) {
+            // Seulement un commit de main : « api-tested » ne doit désigner que du code poussé.
+            bat "@git merge-base --is-ancestor ${commit} origin/main || (echo Commit ${commit} absent de main sur GitHub : pousser d'abord. & exit 1)"
+            bat "@git checkout -q --force --detach ${commit}"
           }
-          bat '@git log -1 --format="%%h %%s"'
+          bat '@git clean -q -fd'
+          def head = bat(returnStdout: true, script: '@git log -1 --format="%%h %%s"').trim()
+          currentBuild.displayName = "#${env.BUILD_NUMBER} ${head.take(8).trim()}"
+          currentBuild.description = head
         }
         stage('test:all') {
           // Dépendances à jour, puis test:all de l'API (server/scripts/test-remote-runner.js).
@@ -58,9 +71,30 @@ node('built-in') {
             bat '@chcp 65001 >nul && node scripts/test-remote-runner.js'
           }
         }
+        stage('« api-tested » sur GitHub') {
+          // Tous les tests sont verts : étiquette posée et poussée, sauf si GitHub l'a déjà sur un commit plus récent
+          // (passage d'un commit plus ancien terminé après) : « api-tested » ne recule jamais.
+          pwsh '''
+            $head = (git rev-parse HEAD).Trim()
+            $remote = ((git ls-remote origin refs/tags/api-tested) -split '\\s')[0]
+            if ($LASTEXITCODE) { throw "GitHub injoignable : « api-tested » non poussée." }
+            if ($remote -and $remote -ne $head) {
+              git cat-file -e "$remote^{commit}" 2>$null
+              if (-not $LASTEXITCODE) {
+                git merge-base --is-ancestor $head $remote
+                if (-not $LASTEXITCODE) { Write-Host "GitHub a déjà « api-tested » sur un commit plus récent ($($remote.Substring(0, 8))) : inchangée."; exit 0 }
+              }
+            }
+            git tag -f api-tested $head | Out-Null
+            git push --quiet --force origin "${head}:refs/tags/api-tested"
+            if ($LASTEXITCODE) { throw "Envoi de « api-tested » à GitHub impossible." }
+            Write-Host "« api-tested » = $(git log -1 --format='%h %s'), poussée sur GitHub."
+          '''
+        }
       }
     }
   }
+}
 }
 ]]></script>
     <sandbox>true</sandbox>

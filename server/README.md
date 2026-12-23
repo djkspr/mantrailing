@@ -65,22 +65,40 @@ Configuration locale : `server/.env.local` (non versionné, voir `.env.example`)
 
 ### Tests sur la machine de test (Jenkins)
 
-`npm run test:remote` (dans `server/`) envoie l'état exact du dossier de travail à la machine de test par git (SSH),
-puis le job Jenkins **`tests-mantrailing-api`** y lance `test:all` : sortie affichée au fil de l'eau, journal gardé
-sur http://192.168.1.149:8090/job/tests-mantrailing-api/. Si tout passe et que `server/` n'a aucune modification
-non commitée, l'étiquette `api-tested` est posée sur ce poste. Ctrl+C n'arrête que le suivi.
+### Flux : du poste à la prod
 
-- Le job est défini par `server/jenkins/tests.xml`, renvoyé à Jenkins à chaque lancement (pas de modification dans
-  l'interface : elle serait écrasée).
+GitHub (`main`) est la seule source du code testé et déployé :
+
+1. on code sur un poste, on commite ;
+2. on lance localement les tests liés à ce qui a changé ;
+3. si c'est vert : `git push` (après `git pull --rebase` si d'autres ont poussé entre-temps) ;
+4. Jenkins voit le push (surveillance de GitHub toutes les 2 minutes) et lance les tests sur la machine de test
+   (jobs **`tests-mantrailing-api`**, `test:all` de `server/`, et **`tests-mantrailing-android`**, tests unitaires puis d'interface sur un émulateur). Si tout est vert, il pose l'étiquette **`api-tested`** (API) ou **`android-tested`** (appli) sur ce commit et la pousse sur GitHub.
+   `npm run test:remote` suit ce passage dans le terminal ;
+   - si c'est rouge : celui qui a poussé corrige, pousse la correction, et prévient les autres personnes (ou agents)
+     qui travaillent sur le dépôt de la récupérer (`git pull`) ;
+5. aux créneaux 8 h, 12 h, 16 h et 20 h, le job **`deploiement-mantrailing-api`** (à 25) déploie `api-tested` si elle a changé, et **`publication-mantrailing-android`** (à 35) publie `android-tested` sur la piste `internal` de Google Play si l'appli (`app/`, configuration Gradle) a changé, sans relancer les tests. Repères dans `C:\Users\djksp\ci\.scheduled-deploy-marker-mantrailing-*` ; premier passage planifié : repère posé, rien de déployé.
+
+Plusieurs commits poussés pendant un passage : le suivant teste le dernier, qui contient les autres. L'étiquette
+n'avance que vers des commits plus récents.
+
+`npm run test:remote` (dans `server/`) retrouve (ou, sans passage au bout de 6 minutes, lance) le passage Jenkins qui
+teste le commit actuel, une fois poussé ; `npm run test:remote -- android` pour l'appli. Sortie affichée au fil de
+l'eau, journal gardé dans Jenkins (http://192.168.1.149:8090). Ctrl+C n'arrête que le suivi.
+
+- Les jobs sont définis par `server/jenkins/tests.xml` et `tools/jenkins/tests-android.xml`, renvoyés à Jenkins par
+  `test:remote` (pas de modification dans l'interface : elle serait écrasée). Ils partagent le dossier de test
+  (verrou « dossier de test de Mantrailing ») : l'un attend l'autre.
 - Variables d'environnement du poste : `TEST_REMOTE` (ex. `djksp@192.168.1.149`), `JENKINS_USER`, `JENKINS_TOKEN`
-  (jeton d'API Jenkins), et au besoin `TEST_REMOTE_DIR` / `JENKINS_URL`.
-- Déploiement : `npm run deploy:remote` envoie le commit `api-tested` au dépôt de déploiement de la machine de test
-  (`C:\Users\djksp\ci\mantrailing`, WinSCP .NET dans son `tools\winscp-automation`, variables MANTRAILING_* copiées
-  le 2026-12-21), où le job **`deploiement-mantrailing-api`** lance `server\deploy.ps1` (`--no-server-update` : envoi
-  seul). Job : `server/jenkins/deploiement.xml`.
-- Machine de test : Node, Docker Desktop, Jenkins, et un dépôt vide qui reçoit le code :
-  `git init C:\Users\djksp\test-runner\mantrailing`. Les dépendances s'installent au premier passage ; la base
-  MariaDB de test (port 3307) est créée par `test:all`.
+  (jeton d'API Jenkins), et au besoin `JENKINS_URL`.
+- Déploiement à la demande : `npm run deploy:remote` (API, `--no-server-update` : envoi seul) ou
+  `npm run deploy:remote -- android [--track=…]` : le job relit l'étiquette sur GitHub dans le dépôt de déploiement
+  de la machine de test (`C:\Users\djksp\ci\mantrailing`, WinSCP .NET dans son `tools\winscp-automation`,
+  variables MANTRAILING_* copiées le 2026-12-21). Jobs : `server/jenkins/deploiement.xml`,
+  `tools/jenkins/publication-android.xml`.
+- Machine de test : Node, Docker Desktop, Jenkins (dans la session Windows : identifiants GitHub de la session), SDK
+  Android, et le dossier `C:\Users\djksp\test-runner\mantrailing` (Jenkins y récupère le code de GitHub). Les
+  dépendances s'installent au premier passage ; la base MariaDB de test (port 3307) est créée par `test:all`.
 
 ## Mise en place chez o2switch (une fois)
 

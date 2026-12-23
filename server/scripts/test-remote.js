@@ -1,97 +1,126 @@
-// Lance les tests de l'API (`npm run test:all`) sur la machine de test, par Jenkins : l'état exact du dossier de
-// travail (modifications non commitées et nouveaux fichiers compris) y est envoyé par git (SSH), puis le job Jenkins
-// « tests-mantrailing-api » fait le passage (server/scripts/test-remote-runner.js là-bas). Sa sortie s'affiche ici
-// au fil de l'eau ; Jenkins garde le journal de chaque passage et le montre en direct (lien affiché au lancement).
+// Suit, dans Jenkins, les tests du code poussé sur GitHub (cf. server/README.md « Flux : du poste à la prod ») : le job
+// « tests-mantrailing-api » et « tests-mantrailing-android » surveillent main toutes les 2 minutes et lancent les tests sur la machine de test à chaque
+// nouveau commit ; si tout est vert, il pose son étiquette et la pousse sur GitHub.
 //
-// Comme `npm run test:all`, l'étiquette « api-tested » (celle que server/deploy.ps1 déploie) est posée ICI si tout
-// passe, que server/ n'avait aucune modification non commitée et que le commit n'a pas changé pendant les tests.
+// Ce script ne lance rien en temps normal : il retrouve le passage qui teste HEAD (ou un commit plus récent qui le
+// contient) et affiche son journal au fil de l'eau. Si aucun passage n'apparaît dans les 6 minutes (surveillance
+// arrêtée ?), il le lance lui-même. HEAD doit être poussé : seul le code de GitHub est testé.
 //
-// Le job est mis à jour depuis server/jenkins/tests.xml à chaque lancement : c'est ce fichier qu'on modifie, pas la
+// Le job est mis à jour depuis sa définition versionnée à chaque lancement : c'est ce fichier qu'on modifie, pas la
 // configuration dans Jenkins (elle serait écrasée).
 //
 // Variables d'environnement de ce poste :
-//   TEST_REMOTE      compte et machine SSH de test, ex. djksp@192.168.1.149
-//   TEST_REMOTE_DIR  copie du dépôt là-bas (défaut : C:/Users/djksp/test-runner/mantrailing)
+//   TEST_REMOTE      machine de test (celle de Jenkins), ex. djksp@192.168.1.149
 //   JENKINS_USER, JENKINS_TOKEN  compte Jenkins et son jeton d'API (Jenkins → son nom → Security → API Token)
 //   JENKINS_URL      défaut : http://<machine de TEST_REMOTE>:8090
-// Installation : server/README.md, « Tests sur la machine de test ».
 //
 // Usage (dans server/ ; Ctrl+C arrête seulement le suivi : les tests continuent dans Jenkins) :
-//   npm run test:remote              tests de l'API (job tests-mantrailing-api, server/jenkins/tests.xml)
+//   npm run test:remote              tests de l'API (job tests-mantrailing-api), étiquette « api-tested »
 //   npm run test:remote -- android   tests de l'appli Android, unitaires puis d'interface sur un émulateur de la machine
-//                                    de test (job tests-mantrailing-android, tools/jenkins/tests-android.xml), étiquette « android-tested »
+//                                    de test (job tests-mantrailing-android), étiquette « android-tested »
 // (Même outil que dans les autres projets, recopié : les projets restent indépendants.)
-const { spawnSync, execSync } = require('child_process');
-const fs = require('fs');
-const os = require('os');
+const { execSync, spawnSync } = require('child_process');
 const path = require('path');
+const {
+  jenkinsConfig,
+  jenkinsApi,
+  installJob,
+  startBuild,
+  listBuilds,
+  followBuild,
+  fail,
+  red,
+  yellow,
+  sleep,
+} = require('./jenkins-client');
 
-const serverDir = path.join(__dirname, '..');
-const root = path.join(serverDir, '..');
-const git = (args, env) => execSync(`git ${args}`, { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } }).trim();
-const { jenkinsConfig, runJenkinsJob, fail, red, yellow } = require('./jenkins-client');
+const root = path.join(__dirname, '..', '..');
+const git = (args) => execSync(`git ${args}`, { cwd: root, encoding: 'utf8' }).trim();
+const isAncestor = (a, b) =>
+  spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: root }).status === 0;
 
-const target = process.argv[2] ?? 'api';
-if (!['api', 'android'].includes(target)) fail(`Cible inconnue : ${target} (api ou android).`);
-const android = target === 'android';
-const JOB = android ? 'tests-mantrailing-android' : 'tests-mantrailing-api';
-const JOB_XML = android ? path.join(root, 'tools', 'jenkins', 'tests-android.xml') : path.join(serverDir, 'jenkins', 'tests.xml');
-// Étiquette des versions testées : « api-tested » (version que server/deploy.ps1 déploie), « android-tested »
-// (version que release.ps1 -Tested publie, par npm run deploy:remote -- android).
-const TAG = android ? 'android-tested' : 'api-tested';
+const TARGETS = {
+  api: { job: 'tests-mantrailing-api', xml: path.join(root, 'server', 'jenkins', 'tests.xml'), tag: 'api-tested' },
+  android: { job: 'tests-mantrailing-android', xml: path.join(root, 'tools', 'jenkins', 'tests-android.xml'), tag: 'android-tested' },
+};
+const name = process.argv[2] ?? 'api';
+if (!TARGETS[name]) fail(`Cible inconnue : ${name} (${Object.keys(TARGETS).join(' ou ')}).`);
+const { job: JOB, xml: JOB_XML, tag: TAG } = TARGETS[name];
 const host = process.env.TEST_REMOTE;
-const dir = process.env.TEST_REMOTE_DIR || 'C:/Users/djksp/test-runner/mantrailing';
 if (!host) fail("TEST_REMOTE n'est pas défini (ex. djksp@192.168.1.149).");
 const jenkins = jenkinsConfig(host);
 
-// Instantané du dossier de travail : HEAD s'il est propre, sinon un commit temporaire construit dans une copie de
-// l'index (ni l'index ni les fichiers ne bougent).
+try {
+  git('fetch --quiet origin +refs/heads/main:refs/remotes/origin/main');
+} catch {
+  fail('GitHub injoignable : impossible de savoir si le code est poussé.');
+}
+spawnSync('git', ['fetch', '--quiet', '--force', 'origin', `+refs/tags/${TAG}:refs/tags/${TAG}`], { cwd: root });
 const head = git('rev-parse HEAD');
-const dirty = git('status --porcelain');
-// Comme test:all : seules comptent les modifications des fichiers suivis de server/.
-// Appli : tout le dépôt (le versionCode compte les commits, l'AAB embarque tout).
-const serverStatus = () => git(`status --porcelain --untracked-files=no${android ? '' : ' -- server'}`);
-const dirtyTracked = serverStatus();
-let snapshot = head;
-if (dirty) {
-  const index = path.join(os.tmpdir(), `test-remote-index-${process.pid}`);
-  const env = { GIT_INDEX_FILE: index };
-  try {
-    fs.copyFileSync(path.resolve(root, git('rev-parse --git-path index')), index);
-    git('add -A', env);
-    snapshot = git(`commit-tree ${git('write-tree', env)} -p HEAD -m "test:remote - modifications non commitees"`, env);
-  } finally {
-    fs.rmSync(index, { force: true });
-  }
+if (!isAncestor(head, 'origin/main')) {
+  fail(
+    `${git('log -1 --format="%h — %s"')} n'est pas sur GitHub (main) : seul le code poussé est testé. Pousser d'abord (git push).`,
+  );
 }
-const label = `${git('log -1 --format="%h — %s"')}${dirtyTracked ? ` + modifications non commitées${android ? '' : ' (server/)'}` : dirty ? ' + autres modifications' : ''}`;
-console.log(`Commit testé : ${label}`);
+if (git('status --porcelain --untracked-files=no'))
+  console.log(yellow('⚠ Modifications non commitées : elles ne sont pas testées (seul le code poussé l’est).'));
+console.log(`Commit à tester : ${git('log -1 --format="%h — %s"')}`);
 
-// Envoi de l'instantané, une référence par passage (plusieurs peuvent attendre leur tour dans Jenkins ; le job la
-// supprime une fois le code en place).
-if (spawnSync('git', ['push', '--quiet', `${host}:${dir}`, `+${snapshot}:refs/test-runs/${snapshot}`], { cwd: root, stdio: 'inherit' }).status !== 0) {
-  fail('Envoi du code à la machine de test impossible (machine éteinte, hors du réseau, clé SSH ?).');
+const tagged = spawnSync('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${TAG}^{commit}`], {
+  cwd: root,
+  encoding: 'utf8',
+}).stdout.trim();
+if (tagged && isAncestor(head, tagged)) {
+  console.log(`\x1b[32mDéjà testé : « ${TAG} » (GitHub) = ${git(`log -1 --format="%h — %s" ${tagged}`)}\x1b[0m`);
+  process.exit(0);
 }
 
-runJenkinsJob({
-  jenkins,
-  job: JOB,
-  xmlPath: JOB_XML,
-  params: { SNAPSHOT: snapshot, LABEL: label },
-  what: 'les tests',
-})
-  .then(({ result, buildUrl }) => {
-    if (result !== 'SUCCESS') {
-      console.log(red(`Tests en échec sur la machine de test (Jenkins : ${result}) : version non marquée. ${buildUrl ? `Journal : ${buildUrl}console` : ''}`));
-      process.exit(1);
-    }
-    if (dirtyTracked || serverStatus()) {
-      console.log(yellow(`Tests passés, mais modifications non commitées : version non marquée « ${TAG} ».`));
-    } else if (git('rev-parse HEAD') !== head) {
-      console.log(yellow('Tests passés, mais le commit a changé pendant les tests : version non marquée.'));
+(async () => {
+  const client = jenkinsApi(jenkins, 'les tests');
+  await installJob(client, JOB, JOB_XML);
+  // Passage qui teste HEAD ou un commit plus récent de main (nom affiché : « #12 1a2b3c4d »).
+  const covering = (builds) =>
+    builds.find((b) => {
+      const m = /^#\d+ ([0-9a-f]{7,40})$/.exec(b.displayName ?? '');
+      return (
+        m &&
+        spawnSync('git', ['cat-file', '-e', `${m[1]}^{commit}`], { cwd: root }).status === 0 &&
+        isAncestor(head, m[1])
+      );
+    });
+  const deadline = Date.now() + 6 * 60_000;
+  let number = null;
+  let waiting = false;
+  while (number === null) {
+    const { builds, inQueue } = await listBuilds(client, JOB);
+    const build = covering(builds);
+    if (build) number = build.number;
+    else if (Date.now() > deadline && !inQueue && !builds.some((b) => b.building)) {
+      console.log(yellow('Aucun passage de Jenkins pour ce commit depuis 6 minutes : lancé ici.'));
+      number = await startBuild(client, JOB, { COMMIT: '' });
+      if (number === null) fail('Passage annulé dans Jenkins.');
     } else {
-      git(`tag -f ${TAG} ${head}`);
-      console.log(`\x1b[32mÉtiquette « ${TAG} » posée ici sur ${git('log -1 --format="%h — %s"')}\x1b[0m`);
+      if (!waiting)
+        console.log(
+          'En attente du passage Jenkins de ce commit (surveillance de GitHub toutes les 2 minutes, ou passage en cours)…',
+        );
+      waiting = true;
+      await sleep(15_000);
     }
-  })
-  .catch((e) => fail(`Erreur pendant le suivi de Jenkins : ${e.message}`));
+  }
+
+  const { result, buildUrl } = await followBuild(client, jenkins, JOB, number);
+  if (result !== 'SUCCESS') {
+    console.log(
+      red(`Tests en échec sur la machine de test (Jenkins : ${result}).${buildUrl ? ` Journal : ${buildUrl}console` : ''}`),
+    );
+    console.log(
+      yellow(
+        'À corriger, pousser, puis prévenir les autres agents qui travaillent sur ce dépôt de récupérer la correction (git pull).',
+      ),
+    );
+    process.exit(1);
+  }
+  spawnSync('git', ['fetch', '--quiet', '--force', 'origin', `+refs/tags/${TAG}:refs/tags/${TAG}`], { cwd: root });
+  console.log(`\x1b[32m« ${TAG} » (GitHub) = ${git(`log -1 --format="%h — %s" ${TAG}`)}\x1b[0m`);
+})().catch((e) => fail(`Erreur pendant le suivi de Jenkins : ${e.message}`));
