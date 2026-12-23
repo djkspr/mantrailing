@@ -77,7 +77,7 @@ GitHub (`main`) est la seule source du code testé et déployé :
    `npm run test:remote` suit ce passage dans le terminal ;
    - si c'est rouge : celui qui a poussé corrige, pousse la correction, et prévient les autres personnes (ou agents)
      qui travaillent sur le dépôt de la récupérer (`git pull`) ;
-5. aux créneaux 8 h, 12 h, 16 h et 20 h, le job **`deploiement-mantrailing-api`** (à 25) déploie `api-tested` si elle a changé, et **`publication-mantrailing-android`** (à 35) publie `android-tested` sur la piste `internal` de Google Play si l'appli (`app/`, configuration Gradle) a changé, sans relancer les tests. Repères dans `C:\Users\djksp\ci\.scheduled-deploy-marker-mantrailing-*` ; premier passage planifié : repère posé, rien de déployé.
+5. aux créneaux 8 h, 12 h, 16 h et 20 h, le job **`deploiement-mantrailing-api`** (à 25) déploie `api-tested` si elle a changé, et **`publication-mantrailing-android`** (à 35) publie `android-tested` sur la piste `internal` de Google Play si l'appli (`app/`, configuration Gradle) a changé, sans relancer les tests. Repères dans `C:\Users\djksp\ci\.scheduled-deploy-marker-mantrailing-*` ; sans repère, l'API `api-tested` est déployée, et l'appli comparée à la dernière publication (étiquette `play-v…`, poussée sur GitHub par `release.ps1`).
 
 Plusieurs commits poussés pendant un passage : le suivant teste le dernier, qui contient les autres. L'étiquette
 n'avance que vers des commits plus récents.

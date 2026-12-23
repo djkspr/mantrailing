@@ -164,5 +164,9 @@ node tools/play-publish.mjs --aab $out --key $playKey --track $Track --notes $no
 if ($LASTEXITCODE -ne 0) { throw "Envoi sur Google Play en échec : l'AAB reste disponible dans $out." }
 
 git tag -f "play-v$version" | Out-Null
+# Étiquette poussée sur GitHub : la publication planifiée de Jenkins s'y repère (appli changée depuis ?) et les
+# notes de la suivante partent de là, quelle que soit la machine qui publie.
+git push --quiet --force origin "refs/tags/play-v${version}:refs/tags/play-v${version}" 2>$null
+if ($LASTEXITCODE) { Write-Warning "Étiquette play-v$version non poussée sur GitHub : à pousser à la main (git push origin play-v$version)." }
 Write-Host "`nPublié : versionCode $version sur la piste « $Track » (tag play-v$version)."
 Write-Host $apiSummary

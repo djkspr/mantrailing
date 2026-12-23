@@ -7,7 +7,7 @@
      C:\Users\djksp\keys de la machine de test.
      Version relue sur GitHub (étiquette « android-tested », posée et poussée par le job des tests quand tout est vert). Sans
      COMMIT (créneaux 8, 12, 16 et 20 h) : déploiement planifié de « android-tested » si elle a changé depuis le dernier
-     (repère C:\Users\djksp\ci\.scheduled-deploy-marker-mantrailing-android ; premier passage : repère posé, rien de déployé). -->
+     (repère C:\Users\djksp\ci\.scheduled-deploy-marker-mantrailing-android ; premier passage : comparé à la dernière étiquette play-v…). -->
 <flow-definition plugin="workflow-job">
   <description>Publication de l'appli Android Mantrailing sur Google Play, lancée par « npm run deploy:remote » (cible android) dans server/ : la version marquée « android-tested », sans relancer les tests. Définition : tools/jenkins/publication-android.xml, remise à jour à chaque lancement.</description>
   <keepDependencies>false</keepDependencies>
@@ -84,14 +84,17 @@ lock('dossier de déploiement de Mantrailing') {
                 git fetch --quiet --force 'https://github.com/djkspr/mantrailing.git' '+refs/tags/api-tested:refs/tags/api-tested' 2>$null
                 $tested = (git rev-parse 'refs/tags/android-tested^{commit}').Trim()
                 $marker = Join-Path (Split-Path (Get-Location).Path -Parent) '.scheduled-deploy-marker-mantrailing-android'
-                $last = if (Test-Path $marker) { (Get-Content $marker -Raw).Trim() } else { '' }
+                # Sans repère : la dernière publication sur Google Play (étiquette play-v… la plus récente) sert de repère.
+                git fetch --quiet --force 'https://github.com/djkspr/mantrailing.git' '+refs/tags/play-v*:refs/tags/play-v*' 2>$null
+                $last = if (Test-Path $marker) { (Get-Content $marker -Raw).Trim() } else { "$(git tag --list 'play-v*' --sort=-version:refname | Select-Object -First 1)" }
+                if ($last -like 'play-v*') { $last = (git rev-parse "$last^{commit}").Trim() }
                 if ($env:DEPLOY_COMMIT) {
                   if ($tested -ne $env:DEPLOY_COMMIT) { throw "L'étiquette « android-tested » de GitHub ($tested) ne désigne pas le commit demandé ($env:DEPLOY_COMMIT)." }
                   $decision = $tested
                 } elseif (-not $last) {
-                  $tested | Out-File $marker -Encoding ascii -NoNewline
-                  Write-Host "Premier passage planifié : repère posé sur $($tested.Substring(0, 8)), rien de déployé. Seule une version « android-tested » plus récente le sera."
-                  $decision = 'skip'
+                  # Aucun repère : rien ne dit que cette version est en ligne, on la déploie (redéployer ne casse rien).
+                  Write-Host "Premier passage planifié : déploiement de la version testée ($($tested.Substring(0, 8)))."
+                  $decision = $tested
                 } elseif ($last -eq $tested) {
                   Write-Host "Version « android-tested » déjà déployée ($($tested.Substring(0, 8))) : rien à déployer."
                   $decision = 'skip'
@@ -125,7 +128,7 @@ lock('dossier de déploiement de Mantrailing') {
                 }
                 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
                 # Clé de signature (keystore.properties, non versionné) : celle de la machine, comme sur le poste.
-                Copy-Item "$env:USERPROFILE\.android-keys\mantrailing-keystore.properties" keystore.properties -Force
+                Copy-Item (Join-Path $env:USERPROFILE '.android-keys/mantrailing-keystore.properties') keystore.properties -Force
                 & pwsh -NoProfile -NonInteractive -File release.ps1 -Tested -Track $env:DEPLOY_TRACK
                 exit $LASTEXITCODE
               '''

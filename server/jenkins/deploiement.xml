@@ -6,7 +6,7 @@
      Android (tools/jenkins/publication-android.xml).
      Version relue sur GitHub (étiquette « api-tested », posée et poussée par le job des tests quand tout est vert). Sans
      COMMIT (créneaux 8, 12, 16 et 20 h) : déploiement planifié de « api-tested » si elle a changé depuis le dernier
-     (repère C:\Users\djksp\ci\.scheduled-deploy-marker-mantrailing-api ; premier passage : repère posé, rien de déployé). -->
+     (repère C:\Users\djksp\ci\.scheduled-deploy-marker-mantrailing-api ; premier passage : version testée déployée). -->
 <flow-definition plugin="workflow-job">
   <description>Déploiement de l'API Mantrailing, lancé par « npm run deploy:remote » dans server/ : la version marquée « api-tested », sans relancer les tests. Définition : server/jenkins/deploiement.xml, remise à jour à chaque lancement.</description>
   <keepDependencies>false</keepDependencies>
@@ -79,9 +79,9 @@ lock('dossier de déploiement de Mantrailing') {
                   if ($tested -ne $env:DEPLOY_COMMIT) { throw "L'étiquette « api-tested » de GitHub ($tested) ne désigne pas le commit demandé ($env:DEPLOY_COMMIT)." }
                   $decision = $tested
                 } elseif (-not $last) {
-                  $tested | Out-File $marker -Encoding ascii -NoNewline
-                  Write-Host "Premier passage planifié : repère posé sur $($tested.Substring(0, 8)), rien de déployé. Seule une version « api-tested » plus récente le sera."
-                  $decision = 'skip'
+                  # Aucun repère : rien ne dit que cette version est en ligne, on la déploie (redéployer ne casse rien).
+                  Write-Host "Premier passage planifié : déploiement de la version testée ($($tested.Substring(0, 8)))."
+                  $decision = $tested
                 } elseif ($last -eq $tested) {
                   Write-Host "Version « api-tested » déjà déployée ($($tested.Substring(0, 8))) : rien à déployer."
                   $decision = 'skip'
