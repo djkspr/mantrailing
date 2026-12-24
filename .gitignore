@@ -15,3 +15,6 @@ store/*.mp4
 
 *-debug.log
 tools/winscp-automation/
+
+# Décision écrite par les jobs Jenkins de déploiement (server/jenkins/deploiement.xml, tools/jenkins/publication-android.xml)
+.deploy-decision
